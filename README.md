@@ -1,15 +1,16 @@
-# Technical Indicators Library
+# Trading Tools Library
 
-A production-grade, multi-backend technical indicators library for trading analytics.
+A production-grade, multi-backend library for trading analytics with technical indicators and data sampling tools.
 
 ## Features
 
 - **Multi-Backend Support**: Pandas, Polars, and PyArrow engines
-- **35+ Indicators**: Comprehensive collection of technical indicators
+- **35+ Technical Indicators**: Comprehensive collection of technical indicators
+- **Data Sampling Tools**: Information-driven bars and time-based aggregation
 - **Type-Safe**: Full type hints throughout the codebase
 - **Explicit Error Handling**: No silent failures - all errors are explicit
-- **Backend-Agnostic Indicators**: Write once, run on any backend
-- **Extensible**: Easy to add custom indicators
+- **Backend-Agnostic**: Write once, run on any backend
+- **Extensible**: Easy to add custom indicators and samplers
 
 ## Installation
 
@@ -160,31 +161,176 @@ class MyCustomIndicator(Indicator):
     pass
 ```
 
+## Data Sampling Tools
+
+The library includes powerful data sampling and aggregation tools:
+
+### Information-Driven Bars
+
+Sample data based on information flow rather than fixed time intervals:
+
+```python
+from tools.sampling import DollarVolumeBars, VolumeBars, TickBars, SamplerExecutor
+
+# Create executor
+executor = SamplerExecutor(backend='pandas')
+
+# Dollar Volume Bars - sample when cumulative $ volume reaches threshold
+dv_sampler = DollarVolumeBars(threshold=100000)
+dv_bars = executor.apply(dv_sampler, tick_data)
+
+# Volume Bars - sample when cumulative volume reaches threshold
+vol_sampler = VolumeBars(threshold=10000)
+vol_bars = executor.apply(vol_sampler, tick_data)
+
+# Tick Bars - sample every N ticks
+tick_sampler = TickBars(threshold=100)
+tick_bars = executor.apply(tick_sampler, tick_data)
+```
+
+### Time-Based Aggregation
+
+Aggregate data to lower frequencies with flexible aggregation methods:
+
+```python
+from tools.sampling import TimeAggregator
+
+# Compute daily statistics for z-scores
+daily_stats = TimeAggregator(
+    frequency='1D',
+    aggregation_map={
+        'returns': 'mean',
+        'returns_std': 'std',
+        'volume': 'sum',
+        'close': 'last',
+    }
+)
+daily_data = executor.apply(daily_stats, intraday_data)
+
+# Downsample to hourly OHLCV bars
+hourly_bars = TimeAggregator(
+    frequency='1H',
+    aggregation_map={
+        'open': 'first',
+        'high': 'max',
+        'low': 'min',
+        'close': 'last',
+        'volume': 'sum',
+    }
+)
+hourly_data = executor.apply(hourly_bars, minute_bars)
+```
+
+### Grouped Aggregation
+
+Aggregate by any grouping field (e.g., symbol, date):
+
+```python
+from tools.sampling import GroupedAggregator
+
+# Compute statistics per symbol
+symbol_stats = GroupedAggregator(
+    group_field='symbol',
+    aggregation_map={
+        'returns': 'mean',
+        'returns_std': 'std',
+        'volume': 'sum',
+    }
+)
+stats = executor.apply(symbol_stats, multi_symbol_data)
+```
+
+### Z-Score Normalization
+
+Normalize indicators using rolling historical windows with **no look-ahead bias**:
+
+```python
+from tools.sampling import GroupedZScore
+
+# Normalize using last 5 days of data
+zscore_sampler = GroupedZScore(
+    fields=['rsi_14', 'macd_line'],
+    lookback_window='5D',  # Use previous 5 days for stats
+    grouping_freq='1D',     # All bars in a day share same stats
+)
+normalized = executor.apply(zscore_sampler, bars_with_indicators)
+# Output: original columns + rsi_14_zscore, macd_line_zscore
+
+# Key features:
+# - No look-ahead: Day 6 uses stats from Days 1-5 only
+# - Daily grouping: All intraday bars share same normalization
+# - NaN handling: Returns NaN for insufficient history
+# - Multiple fields: Normalize several indicators at once
+
+# Compare different lookback windows
+zscore_5d = GroupedZScore(fields=['returns'], lookback_window='5D')
+zscore_30d = GroupedZScore(fields=['returns'], lookback_window='30D')
+```
+
+### Sampling Pipelines
+
+Chain multiple samplers for multi-stage processing:
+
+```python
+# First create dollar volume bars, then aggregate to daily
+samplers = [
+    DollarVolumeBars(threshold=100000),
+    TimeAggregator(
+        frequency='1D',
+        aggregation_map={
+            'close': 'last',
+            'volume': 'sum',
+            'high': 'max',
+            'low': 'min',
+        },
+    ),
+]
+daily_bars = executor.apply_chain(samplers, tick_data)
+```
+
 ## Architecture
 
 ```
-src/tools/indicators/
-├── __init__.py              # Public API
-├── exceptions.py            # Error hierarchy
-├── executor.py              # IndicatorExecutor
-├── core/
-│   ├── base.py             # Indicator, IndicatorSpec
-│   ├── registry.py         # IndicatorRegistry
-│   ├── types.py            # Enums
-│   └── result.py           # IndicatorResult
-├── engines/
-│   ├── base.py             # ComputeEngine (abstract)
-│   ├── pandas_engine.py    # Native pandas implementation
-│   ├── polars_engine.py    # Native polars implementation
-│   ├── arrow_engine.py     # Native arrow implementation
-│   └── factory.py          # EngineFactory
-└── indicators/
-    ├── trend.py            # Trend indicators
-    ├── momentum.py         # Momentum indicators
-    ├── volatility.py       # Volatility indicators
-    ├── volume.py           # Volume indicators
-    ├── statistical.py      # Statistical indicators
-    └── advanced.py         # Advanced indicators
+src/tools/
+├── indicators/              # Technical indicators module
+│   ├── __init__.py         # Public API
+│   ├── exceptions.py       # Error hierarchy
+│   ├── executor.py         # IndicatorExecutor
+│   ├── core/
+│   │   ├── base.py        # Indicator, IndicatorSpec
+│   │   ├── registry.py    # IndicatorRegistry
+│   │   ├── types.py       # Enums
+│   │   └── result.py      # IndicatorResult
+│   ├── engines/
+│   │   ├── base.py        # ComputeEngine (abstract)
+│   │   ├── pandas_engine.py    # Native pandas implementation
+│   │   ├── polars_engine.py    # Native polars implementation
+│   │   ├── arrow_engine.py     # Native arrow implementation
+│   │   └── factory.py     # EngineFactory
+│   └── indicators/
+│       ├── trend.py       # Trend indicators
+│       ├── momentum.py    # Momentum indicators
+│       ├── volatility.py  # Volatility indicators
+│       ├── volume.py      # Volume indicators
+│       ├── statistical.py # Statistical indicators
+│       └── advanced.py    # Advanced indicators
+└── sampling/               # Data sampling module
+    ├── __init__.py        # Public API
+    ├── exceptions.py      # Error hierarchy
+    ├── executor.py        # SamplerExecutor
+    ├── core/
+    │   ├── base.py       # Sampler, SamplerSpec
+    │   ├── types.py      # Enums
+    │   └── result.py     # SamplerResult
+    ├── engines/
+    │   ├── base.py       # SamplingEngine (abstract)
+    │   ├── pandas_engine.py    # Native pandas implementation
+    │   ├── polars_engine.py    # Native polars implementation
+    │   ├── arrow_engine.py     # Native arrow implementation
+    │   └── factory.py    # SamplingEngineFactory
+    └── samplers/
+        ├── information_bars.py  # Dollar volume, volume, tick bars
+        └── time_aggregation.py  # Time-based and grouped aggregation
 ```
 
 ## Design Principles
