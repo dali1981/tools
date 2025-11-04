@@ -23,6 +23,8 @@ class PolarsEngine(ComputeEngine):
     polars Series/expressions for most operations.
     """
 
+    name = 'polars'
+
     def _ensure_dataframe(self, data: Any) -> pl.DataFrame:
         """Validate that data is a polars DataFrame."""
         if not isinstance(data, pl.DataFrame):
@@ -234,6 +236,26 @@ class PolarsEngine(ComputeEngine):
         except Exception as e:
             raise IndicatorComputationError(
                 f"Failed to compute pct_change: {str(e)}"
+            ) from e
+
+    def log_return(self, data: Any, field: str, periods: int = 1) -> pl.Series:
+        """Compute log returns efficiently using polars operations."""
+        if periods <= 0:
+            raise IndicatorValidationError(f"Periods must be positive, got {periods}")
+
+        df = self._ensure_dataframe(data)
+        self.validate_fields(data, [field])
+
+        try:
+            # log_return = log(price_t) - log(price_t-periods) = diff(log(price), periods)
+            # Polars handles NaN automatically, negative/zero prices produce NaN
+            result = df.select(
+                pl.col(field).log().diff(n=periods)
+            ).to_series()
+            return result
+        except Exception as e:
+            raise IndicatorComputationError(
+                f"Failed to compute log_return: {str(e)}"
             ) from e
 
     def shift(self, data: Any, field: str, periods: int) -> pl.Series:

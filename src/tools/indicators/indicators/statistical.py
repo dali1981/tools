@@ -182,27 +182,34 @@ class LogReturn(Indicator):
     """
     Log Return.
 
-    log_return = log(price_t / price_t-1) = log(price_t) - log(price_t-1)
+    log_return = log(price_t / price_t-period) = log(price_t) - log(price_t-period)
 
     Args:
         field: Input column name (default: 'close')
+        period: Number of periods to look back (default: 1)
     """
 
-    def __init__(self, field: str = 'close'):
+    def __init__(self, field: str = 'close', period: int = 1):
+        if period <= 0:
+            raise IndicatorValidationError(f"Period must be positive, got {period}")
         self.field = field
+        self.period = period
 
     @property
     def spec(self) -> IndicatorSpec:
+        name = f"LogReturn_{self.period}" if self.period > 1 else "LogReturn"
+        output_field = f"log_return_{self.period}" if self.period > 1 else "log_return"
+
         return IndicatorSpec(
-            name="LogReturn",
+            name=name,
             indicator_type=IndicatorType.STATISTICAL,
-            params={"field": self.field},
+            params={"field": self.field, "period": self.period},
             input_fields=[self.field],
-            output_fields=["log_return"]
+            output_fields=[output_field]
         )
 
     def validate_params(self) -> List[str]:
-        # No parameters to validate
+        # No additional validation needed (period validated in __init__)
         return []
 
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
@@ -211,36 +218,14 @@ class LogReturn(Indicator):
 
         # Check sufficient data
         data_len = engine.get_length(data)
-        if data_len < 2:
+        if data_len < self.period + 1:
             raise InsufficientDataError(
-                f"LogReturn requires at least 2 rows, got {data_len}"
+                f"LogReturn requires at least {self.period + 1} rows, got {data_len}"
             )
 
-        try:
-            # Get price values
-            price_values = engine.get_column(data, self.field)
-
-            # Convert to numpy
-            price_np = np.asarray(price_values)
-
-            # Check for non-positive prices
-            if np.any(price_np <= 0):
-                raise IndicatorComputationError(
-                    "Cannot compute log return: price values must be positive"
-                )
-
-            # Compute log returns
-            log_prices = np.log(price_np)
-            log_returns = np.diff(log_prices, prepend=np.nan)
-
-            return log_returns
-
-        except IndicatorComputationError:
-            raise
-        except Exception as e:
-            raise IndicatorComputationError(
-                f"Failed to compute LogReturn: {str(e)}"
-            ) from e
+        # Use engine's efficient log_return method
+        # Negative/zero prices will produce NaN naturally
+        return engine.log_return(data, self.field, self.period)
 
 
 class StandardDeviation(Indicator):

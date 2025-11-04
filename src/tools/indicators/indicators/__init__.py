@@ -51,6 +51,16 @@ from .advanced import (
     BollingerBandPosition,
 )
 
+# Composite indicators
+from .composite import (
+    ScalarMultiply,
+    Negate,
+    Minus,
+    Plus,
+    Times,
+    Divide,
+)
+
 __all__ = [
     # Trend
     "SMA",
@@ -84,4 +94,11 @@ __all__ = [
     "FractionalDifferentiation",
     "AR1Residual",
     "BollingerBandPosition",
+    # Composite
+    "ScalarMultiply",
+    "Negate",
+    "Minus",
+    "Plus",
+    "Times",
+    "Divide",
 ]

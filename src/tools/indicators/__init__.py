@@ -82,6 +82,13 @@ from .indicators import (
     FractionalDifferentiation,
     AR1Residual,
     BollingerBandPosition,
+    # Composite
+    ScalarMultiply,
+    Negate,
+    Minus,
+    Plus,
+    Times,
+    Divide,
 )
 
 # Exceptions
@@ -146,6 +153,13 @@ __all__ = [
     "FractionalDifferentiation",
     "AR1Residual",
     "BollingerBandPosition",
+    # Composite Indicators
+    "ScalarMultiply",
+    "Negate",
+    "Minus",
+    "Plus",
+    "Times",
+    "Divide",
     # Exceptions
     "IndicatorError",
     "IndicatorValidationError",

@@ -72,15 +72,33 @@ class RSI(Indicator):
             # Add delta as temporary column
             data_with_delta = engine.add_column(data, "_delta", delta)
 
-            # Get delta values to separate gains and losses
-            delta_values = engine.get_column(data_with_delta, "_delta")
+            # Separate gains and losses using engine-specific operations
+            # For PolarsEngine: uses when/then/otherwise which handles null correctly
+            # For PandasEngine: uses np.where which also handles NaN
+            if hasattr(engine, 'name') and engine.name == 'polars':
+                import polars as pl
+                # Use Polars expressions to handle null → 0.0 conversion properly
+                gains = data_with_delta.select(
+                    pl.when(pl.col("_delta") > 0)
+                    .then(pl.col("_delta"))
+                    .otherwise(0.0)
+                    .alias("_gains_temp")
+                ).to_series()
 
-            # Convert to numpy for gain/loss separation
-            delta_np = np.asarray(delta_values)
-
-            # Separate gains and losses
-            gains = np.where(delta_np > 0, delta_np, 0)
-            losses = np.where(delta_np < 0, -delta_np, 0)
+                losses = data_with_delta.select(
+                    pl.when(pl.col("_delta") < 0)
+                    .then(-pl.col("_delta"))
+                    .otherwise(0.0)
+                    .alias("_losses_temp")
+                ).to_series()
+            else:
+                # Pandas/other engines: use numpy (original logic)
+                delta_values = engine.get_column(data_with_delta, "_delta")
+                delta_np = np.asarray(delta_values)
+                gains = np.where(np.isnan(delta_np), np.nan,
+                                 np.where(delta_np > 0, delta_np, 0.0))
+                losses = np.where(np.isnan(delta_np), np.nan,
+                                  np.where(delta_np < 0, -delta_np, 0.0))
 
             # Add as columns
             data_temp = engine.add_column(data, "_gains", gains)
@@ -102,13 +120,9 @@ class RSI(Indicator):
             avg_gain_values = engine.get_column(data_temp, "_avg_gain")
             avg_gain_np = np.asarray(avg_gain_values)
 
-            # Compute RSI
-            # When avg_loss is 0, RSI = 100
-            rs = np.where(avg_loss_np == 0, np.inf, avg_gain_np / avg_loss_np)
-            rsi = 100 - (100 / (1 + rs))
-
-            # Handle inf values (when avg_loss = 0)
-            rsi = np.where(np.isinf(rs), 100, rsi)
+            # Compute RSI - let the math work naturally
+            rs = avg_gain_np / avg_loss_np
+            rsi = 100.0 - (100.0 / (1.0 + rs))
 
             return rsi
 

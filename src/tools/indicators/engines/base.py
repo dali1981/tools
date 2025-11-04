@@ -251,6 +251,26 @@ class ComputeEngine(ABC):
         pass
 
     @abstractmethod
+    def log_return(self, data: Any, field: str, periods: int = 1) -> Any:
+        """
+        Compute log returns: log(price_t) - log(price_t-periods).
+
+        Args:
+            data: Input data
+            field: Column to compute log returns on
+            periods: Number of periods to look back (default 1)
+
+        Returns:
+            Log return values
+
+        Raises:
+            MissingFieldError: If field doesn't exist
+            IndicatorValidationError: If periods <= 0
+            IndicatorComputationError: If computation fails
+        """
+        pass
+
+    @abstractmethod
     def shift(self, data: Any, field: str, periods: int) -> Any:
         """
         Shift values by a number of periods.

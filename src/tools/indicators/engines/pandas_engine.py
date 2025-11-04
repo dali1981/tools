@@ -23,6 +23,8 @@ class PandasEngine(ComputeEngine):
     pandas Series for most operations.
     """
 
+    name = 'pandas'
+
     def _ensure_dataframe(self, data: Any) -> pd.DataFrame:
         """Validate that data is a pandas DataFrame."""
         if not isinstance(data, pd.DataFrame):
@@ -164,7 +166,7 @@ class PandasEngine(ComputeEngine):
         self.validate_fields(data, [field])
 
         try:
-            return df[field].ewm(span=span, adjust=False).mean()
+            return df[field].ewm(span=span, adjust=False, min_periods=span).mean()
         except Exception as e:
             raise IndicatorComputationError(
                 f"Failed to compute EWM mean: {str(e)}"
@@ -212,6 +214,25 @@ class PandasEngine(ComputeEngine):
         except Exception as e:
             raise IndicatorComputationError(
                 f"Failed to compute pct_change: {str(e)}"
+            ) from e
+
+    def log_return(self, data: Any, field: str, periods: int = 1) -> pd.Series:
+        """Compute log returns efficiently using pandas operations."""
+        import numpy as np
+
+        if periods <= 0:
+            raise IndicatorValidationError(f"Periods must be positive, got {periods}")
+
+        df = self._ensure_dataframe(data)
+        self.validate_fields(data, [field])
+
+        try:
+            # log_return = log(price_t) - log(price_t-periods) = diff(log(price), periods)
+            # Pandas handles NaN automatically, negative/zero prices produce NaN
+            return np.log(df[field]).diff(periods=periods)
+        except Exception as e:
+            raise IndicatorComputationError(
+                f"Failed to compute log_return: {str(e)}"
             ) from e
 
     def shift(self, data: Any, field: str, periods: int) -> pd.Series:
