@@ -1,10 +1,8 @@
 """
 Spread cost model implementations.
 """
-from typing import Dict
-from datetime import datetime
-
 from .base import SpreadModel
+from .types import MarketState
 
 
 class ConstantSpread(SpreadModel):
@@ -33,8 +31,7 @@ class ConstantSpread(SpreadModel):
         self,
         symbol: str,
         order_size_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """Return fixed spread cost."""
         return self.spread_bps
@@ -91,8 +88,7 @@ class TieredSpread(SpreadModel):
         self,
         symbol: str,
         order_size_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """
         Estimate spread based on order size relative to daily volume.
@@ -100,15 +96,13 @@ class TieredSpread(SpreadModel):
         Args:
             symbol: Trading pair
             order_size_usd: Order size in USD
-            market_state: Must contain 'daily_volumes' dict mapping symbol to volume
-            timestamp: Execution time (unused but required by interface)
+            market_state: Market state with daily volumes
 
         Returns:
             Spread cost in basis points based on VPR tier
         """
         # Get daily volume for symbol
-        daily_volumes = market_state.get('daily_volumes', {})
-        daily_volume = daily_volumes.get(symbol, float('inf'))
+        daily_volume = market_state.daily_volumes.get(symbol, float('inf'))
 
         # Handle edge cases
         if daily_volume == 0:

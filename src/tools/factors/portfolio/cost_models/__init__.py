@@ -44,6 +44,13 @@ Example:
     # {'total_cost_bps': 3.2, 'spread_cost_bps': 2.5, 'impact_cost_bps': 0.7, ...}
 """
 
+# Pydantic types
+from .types import (
+    Order,
+    MarketState,
+    CostBreakdown,
+)
+
 # Base abstractions
 from .base import (
     SpreadModel,
@@ -74,6 +81,10 @@ from .transaction import (
 )
 
 __all__ = [
+    # Types
+    'Order',
+    'MarketState',
+    'CostBreakdown',
     # Base classes
     'SpreadModel',
     'SlippageModel',

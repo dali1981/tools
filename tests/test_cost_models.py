@@ -2,9 +2,16 @@
 Tests for transaction cost models.
 
 Following TDD approach - tests written before implementation.
+Uses Pydantic models for clean, type-safe data structures.
 """
 import pytest
 from datetime import datetime
+
+from tools.factors.portfolio.cost_models import (
+    Order,
+    MarketState,
+    CostBreakdown,
+)
 
 
 class TestAbstractBaseClasses:
@@ -40,10 +47,15 @@ class TestConstantSpread:
         from tools.factors.portfolio.cost_models import ConstantSpread
 
         model = ConstantSpread(spread_bps=2.5)
+        market_state = MarketState(
+            daily_volumes={},
+            prices={},
+            timestamp=datetime.now(),
+        )
 
         # Different order sizes should return same spread
-        cost1 = model.estimate_spread('BTCUSDT', 1_000, {}, datetime.now())
-        cost2 = model.estimate_spread('BTCUSDT', 1_000_000, {}, datetime.now())
+        cost1 = model.estimate_spread('BTCUSDT', 1_000, market_state)
+        cost2 = model.estimate_spread('BTCUSDT', 1_000_000, market_state)
 
         assert cost1 == 2.5
         assert cost2 == 2.5

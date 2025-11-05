@@ -7,8 +7,7 @@ This module defines the abstract base classes for the three cost components:
 - MarketImpactModel: Market impact from order size
 """
 from abc import ABC, abstractmethod
-from typing import Dict
-from datetime import datetime
+from .types import MarketState
 
 
 class SpreadModel(ABC):
@@ -24,8 +23,7 @@ class SpreadModel(ABC):
         self,
         symbol: str,
         order_size_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """
         Estimate one-way spread cost in basis points.
@@ -33,8 +31,7 @@ class SpreadModel(ABC):
         Args:
             symbol: Trading pair (e.g., 'BTCUSDT')
             order_size_usd: Order size in USD
-            market_state: Market data dict (prices, volumes, volatility, etc.)
-            timestamp: Execution time (for time-of-day effects)
+            market_state: Market state with prices, volumes, timestamp
 
         Returns:
             Spread cost in basis points (bps)
@@ -55,8 +52,7 @@ class SlippageModel(ABC):
         self,
         symbol: str,
         order_size_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """
         Estimate slippage cost in basis points.
@@ -64,8 +60,7 @@ class SlippageModel(ABC):
         Args:
             symbol: Trading pair
             order_size_usd: Order size in USD
-            market_state: Market data dict
-            timestamp: Execution time
+            market_state: Market state with prices, volumes, timestamp
 
         Returns:
             Slippage cost in basis points (bps)
@@ -86,9 +81,7 @@ class MarketImpactModel(ABC):
         self,
         symbol: str,
         order_size_usd: float,
-        daily_volume_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """
         Estimate market impact cost in basis points.
@@ -96,9 +89,7 @@ class MarketImpactModel(ABC):
         Args:
             symbol: Trading pair
             order_size_usd: Order size in USD
-            daily_volume_usd: 24-hour volume in USD
-            market_state: Market data dict
-            timestamp: Execution time
+            market_state: Market state with daily volumes, prices, timestamp
 
         Returns:
             Impact cost in basis points (bps)

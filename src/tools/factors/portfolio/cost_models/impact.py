@@ -2,9 +2,9 @@
 Market impact cost model implementations.
 """
 from typing import Dict
-from datetime import datetime
 
 from .base import MarketImpactModel
+from .types import MarketState
 
 
 class KyleLambdaImpact(MarketImpactModel):
@@ -56,9 +56,7 @@ class KyleLambdaImpact(MarketImpactModel):
         self,
         symbol: str,
         order_size_usd: float,
-        daily_volume_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """
         Estimate market impact using Kyle's lambda formula.
@@ -66,13 +64,14 @@ class KyleLambdaImpact(MarketImpactModel):
         Args:
             symbol: Trading pair
             order_size_usd: Order size in USD
-            daily_volume_usd: 24-hour volume in USD
-            market_state: Market data (unused but required by interface)
-            timestamp: Execution time (unused but required by interface)
+            market_state: Market state with daily volumes
 
         Returns:
             Market impact cost in basis points
         """
+        # Get daily volume for symbol
+        daily_volume_usd = market_state.daily_volumes.get(symbol, 0.0)
+
         # Handle zero volume edge case
         if daily_volume_usd == 0:
             return 100.0  # Prohibitive impact if no liquidity
@@ -116,23 +115,22 @@ class LinearImpact(MarketImpactModel):
         self,
         symbol: str,
         order_size_usd: float,
-        daily_volume_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """
         Estimate market impact using linear formula.
 
         Args:
-            symbol: Trading pair (unused but required by interface)
+            symbol: Trading pair
             order_size_usd: Order size in USD
-            daily_volume_usd: 24-hour volume in USD
-            market_state: Market data (unused but required by interface)
-            timestamp: Execution time (unused but required by interface)
+            market_state: Market state with daily volumes
 
         Returns:
             Market impact cost in basis points
         """
+        # Get daily volume for symbol
+        daily_volume_usd = market_state.daily_volumes.get(symbol, 0.0)
+
         # Handle zero volume edge case
         if daily_volume_usd == 0:
             return 100.0  # Prohibitive impact if no liquidity

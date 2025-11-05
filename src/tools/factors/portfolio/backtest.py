@@ -2,6 +2,7 @@
 Portfolio backtesting engine with configurable rebalancing.
 """
 from typing import List, Optional
+from datetime import datetime
 import polars as pl
 import pandas as pd
 import numpy as np
@@ -10,6 +11,7 @@ from ..core.types import RebalanceFrequency
 from ..exceptions import BacktestError
 from ...indicators.engines import EngineFactory
 from ...indicators.engines.base import ComputeEngine
+from .cost_models import TransactionCostModel
 
 
 class PortfolioBacktest:
@@ -50,22 +52,37 @@ class PortfolioBacktest:
     def __init__(
         self,
         rebalancing_freq: str = "1D",
-        transaction_cost_bps: float = 10.0,
+        transaction_cost_bps: Optional[float] = None,
+        cost_model: Optional[TransactionCostModel] = None,
         initial_capital: float = 100_000.0,
         timestamp_column: str = "timestamp",
         backend: str = "polars",
     ):
         self.rebalancing_freq = rebalancing_freq
-        self.transaction_cost_bps = transaction_cost_bps
         self.initial_capital = initial_capital
         self.timestamp_column = timestamp_column
+
+        # Set up cost model
+        # If neither provided, use zero costs (new default)
+        # If transaction_cost_bps provided, create simple model for compatibility
+        # If cost_model provided, use it
+        if cost_model is not None:
+            self.cost_model = cost_model
+            self.transaction_cost_bps = None  # Deprecated when cost_model is used
+        elif transaction_cost_bps is not None:
+            # Legacy mode: create ConstantSpread model
+            from .cost_models import ConstantSpread
+            self.cost_model = TransactionCostModel(spread=ConstantSpread(transaction_cost_bps))
+            self.transaction_cost_bps = transaction_cost_bps  # Keep for backward compat
+        else:
+            # New default: zero costs
+            self.cost_model = TransactionCostModel()
+            self.transaction_cost_bps = 0.0
 
         # Create compute engine
         self.engine = EngineFactory.create(backend)
 
         # Validate
-        if transaction_cost_bps < 0:
-            raise BacktestError("transaction_cost_bps cannot be negative")
         if initial_capital <= 0:
             raise BacktestError("initial_capital must be positive")
 
@@ -73,6 +90,7 @@ class PortfolioBacktest:
         self,
         prices: pl.DataFrame,
         weights: pl.DataFrame,
+        volumes: Optional[pl.DataFrame] = None,
         symbols: Optional[List[str]] = None,
         price_columns: Optional[List[str]] = None,
         weight_columns: Optional[List[str]] = None,
@@ -228,10 +246,37 @@ class PortfolioBacktest:
                         for symbol in valid_symbols
                     ) / 2.0
 
-                    # Compute transaction costs
-                    transaction_costs = (
-                        turnover * self.transaction_cost_bps / 10000.0 * portfolio_value
-                    )
+                    # Compute transaction costs using cost model
+                    # Build orders list for cost estimation
+                    orders = []
+                    for symbol in valid_symbols:
+                        weight_change = abs(target_weights[symbol] - previous_weights.get(symbol, 0.0))
+                        if weight_change > 0:
+                            order_size_usd = weight_change * portfolio_value
+                            side = 'buy' if target_weights[symbol] > previous_weights.get(symbol, 0.0) else 'sell'
+                            orders.append({
+                                'symbol': symbol,
+                                'size_usd': order_size_usd,
+                                'side': side,
+                            })
+
+                    # Build market state for cost estimation
+                    market_state = {
+                        'daily_volumes': daily_volumes_dict if daily_volumes_dict else {},
+                        'prices': current_prices,
+                    }
+
+                    # Estimate costs
+                    if orders:
+                        cost_breakdown = self.cost_model.estimate_cost(
+                            orders,
+                            market_state,
+                            pd.Timestamp(timestamp)  # Convert to datetime
+                        )
+                        # Total cost in bps, convert to dollars
+                        transaction_costs = cost_breakdown['total_cost_bps'] / 10000.0 * sum(o['size_usd'] for o in orders)
+                    else:
+                        transaction_costs = 0.0
 
                     # Deduct transaction costs from cash
                     cash -= transaction_costs

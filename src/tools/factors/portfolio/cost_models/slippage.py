@@ -1,10 +1,8 @@
 """
 Slippage cost model implementations.
 """
-from typing import Dict
-from datetime import datetime
-
 from .base import SlippageModel
+from .types import MarketState
 
 
 class ConstantSlippage(SlippageModel):
@@ -32,8 +30,7 @@ class ConstantSlippage(SlippageModel):
         self,
         symbol: str,
         order_size_usd: float,
-        market_state: Dict,
-        timestamp: datetime,
+        market_state: MarketState,
     ) -> float:
         """Return fixed slippage cost."""
         return self.slippage_bps
