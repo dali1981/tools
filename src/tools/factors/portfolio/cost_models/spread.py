@@ -1,6 +1,7 @@
 """
 Spread cost model implementations.
 """
+from typing import Dict
 from .base import SpreadModel
 from .types import MarketState
 
@@ -119,3 +120,139 @@ class TieredSpread(SpreadModel):
             return self.medium_order_bps
         else:
             return self.large_order_bps
+
+
+class EffectiveSpread(SpreadModel):
+    """
+    Calibrated spread from historical trade executions.
+
+    Uses effective spread estimates from actual trade data.
+    Can be constant (single calibrated value) or per-asset.
+
+    Effective spread = 2 × |execution_price - midpoint| / midpoint × 10000
+
+    Example:
+        # From notebook 14 calibration (500K trades)
+        spreads = {
+            'BTCUSDT': 2.22,  # Median effective spread
+            'ETHUSDT': 5.04,
+        }
+        model = EffectiveSpread(spreads, default_spread_bps=5.0)
+
+        cost = model.estimate_spread('BTCUSDT', 10_000, market_state)
+        # Returns: 2.22 bps (calibrated from data)
+
+        cost = model.estimate_spread('SOLUSDT', 10_000, market_state)
+        # Returns: 5.0 bps (default for unknown symbols)
+    """
+
+    def __init__(
+        self,
+        spreads: Dict[str, float],
+        default_spread_bps: float = 5.0,
+    ):
+        """
+        Initialize with calibrated spreads.
+
+        Args:
+            spreads: Dict mapping symbol to effective spread (bps)
+            default_spread_bps: Fallback for unknown symbols
+        """
+        self.spreads = spreads
+        self.default_spread_bps = default_spread_bps
+
+    def estimate_spread(
+        self,
+        symbol: str,
+        order_size_usd: float,
+        market_state: MarketState,
+    ) -> float:
+        """
+        Return calibrated spread for symbol.
+
+        Args:
+            symbol: Trading pair
+            order_size_usd: Order size in USD (not used, but kept for interface)
+            market_state: Market state (not used, but kept for interface)
+
+        Returns:
+            Calibrated spread in basis points
+        """
+        return self.spreads.get(symbol, self.default_spread_bps)
+
+
+class PiecewiseSpread(SpreadModel):
+    """
+    Custom piecewise function for spreads based on VPR ranges.
+
+    Most flexible option for research - allows arbitrary spread function.
+    Define spread for any number of VPR ranges.
+
+    Example:
+        # Fine-grained spread model
+        breakpoints = {
+            (0.0, 0.001): 0.3,       # <0.1%: 0.3 bps (ultra small)
+            (0.001, 0.01): 0.5,      # 0.1-1%: 0.5 bps (small)
+            (0.01, 0.05): 2.0,       # 1-5%: 2 bps (medium-small)
+            (0.05, 0.10): 5.0,       # 5-10%: 5 bps (medium)
+            (0.10, float('inf')): 15.0,  # >10%: 15 bps (large)
+        }
+        model = PiecewiseSpread(breakpoints, default_spread_bps=10.0)
+
+        # $500 order with $1M volume = 0.05% VPR → 0.5 bps
+        cost = model.estimate_spread('BTCUSDT', 500, market_state)
+    """
+
+    def __init__(
+        self,
+        breakpoints: Dict[tuple[float, float], float],
+        default_spread_bps: float = 10.0,
+    ):
+        """
+        Initialize with piecewise breakpoints.
+
+        Args:
+            breakpoints: Dict mapping (vpr_min, vpr_max) to spread_bps
+            default_spread_bps: Fallback if no breakpoint matches
+
+        Note:
+            Breakpoints should be non-overlapping and cover desired ranges.
+            Use float('inf') for unbounded upper ranges.
+        """
+        self.breakpoints = breakpoints
+        self.default_spread_bps = default_spread_bps
+
+    def estimate_spread(
+        self,
+        symbol: str,
+        order_size_usd: float,
+        market_state: MarketState,
+    ) -> float:
+        """
+        Return spread based on VPR range.
+
+        Args:
+            symbol: Trading pair
+            order_size_usd: Order size in USD
+            market_state: Market state with daily volumes
+
+        Returns:
+            Spread cost in basis points based on matching VPR range
+        """
+        # Get daily volume for symbol
+        daily_volume = market_state.daily_volumes.get(symbol, float('inf'))
+
+        # Handle zero volume
+        if daily_volume == 0:
+            return self.default_spread_bps
+
+        # Calculate VPR
+        vpr = order_size_usd / daily_volume
+
+        # Find matching breakpoint
+        for (vpr_min, vpr_max), spread_bps in self.breakpoints.items():
+            if vpr_min <= vpr < vpr_max:
+                return spread_bps
+
+        # No match - return default
+        return self.default_spread_bps

@@ -62,17 +62,21 @@ from .base import (
 from .spread import (
     ConstantSpread,
     TieredSpread,
+    EffectiveSpread,
+    PiecewiseSpread,
 )
 
 # Slippage implementations
 from .slippage import (
     ConstantSlippage,
+    VolumeBasedSlippage,
 )
 
 # Impact implementations
 from .impact import (
     KyleLambdaImpact,
     LinearImpact,
+    AlmgrenChrissImpact,
 )
 
 # Composition
@@ -92,11 +96,15 @@ __all__ = [
     # Spread models
     'ConstantSpread',
     'TieredSpread',
+    'EffectiveSpread',
+    'PiecewiseSpread',
     # Slippage models
     'ConstantSlippage',
+    'VolumeBasedSlippage',
     # Impact models
     'KyleLambdaImpact',
     'LinearImpact',
+    'AlmgrenChrissImpact',
     # Composition
     'TransactionCostModel',
 ]

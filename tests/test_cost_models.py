@@ -386,3 +386,279 @@ class TestTransactionCostModel:
 
         # Total spread should be sum of both orders (2 bps each)
         assert result.spread_cost_bps == 4.0
+
+
+class TestEffectiveSpread:
+    """Tests for EffectiveSpread model."""
+
+    def test_effective_spread_calibrated_symbol(self):
+        """EffectiveSpread returns calibrated value for known symbols."""
+        from tools.factors.portfolio.cost_models import EffectiveSpread
+
+        spreads = {
+            'BTCUSDT': 2.22,
+            'ETHUSDT': 5.04,
+        }
+        model = EffectiveSpread(spreads, default_spread_bps=5.0)
+        market_state = make_market_state()
+
+        btc_cost = model.estimate_spread('BTCUSDT', 10_000, market_state)
+        eth_cost = model.estimate_spread('ETHUSDT', 10_000, market_state)
+
+        assert btc_cost == 2.22
+        assert eth_cost == 5.04
+
+    def test_effective_spread_unknown_symbol(self):
+        """EffectiveSpread returns default for unknown symbols."""
+        from tools.factors.portfolio.cost_models import EffectiveSpread
+
+        spreads = {'BTCUSDT': 2.22}
+        model = EffectiveSpread(spreads, default_spread_bps=5.0)
+        market_state = make_market_state()
+
+        sol_cost = model.estimate_spread('SOLUSDT', 10_000, market_state)
+
+        assert sol_cost == 5.0
+
+    def test_effective_spread_size_independent(self):
+        """EffectiveSpread ignores order size."""
+        from tools.factors.portfolio.cost_models import EffectiveSpread
+
+        spreads = {'BTCUSDT': 2.22}
+        model = EffectiveSpread(spreads)
+        market_state = make_market_state()
+
+        cost1 = model.estimate_spread('BTCUSDT', 1_000, market_state)
+        cost2 = model.estimate_spread('BTCUSDT', 1_000_000, market_state)
+
+        assert cost1 == cost2 == 2.22
+
+
+class TestPiecewiseSpread:
+    """Tests for PiecewiseSpread model."""
+
+    def test_piecewise_spread_matches_range(self):
+        """PiecewiseSpread returns correct value for VPR range."""
+        from tools.factors.portfolio.cost_models import PiecewiseSpread
+
+        breakpoints = {
+            (0.0, 0.01): 0.5,        # <1%: 0.5 bps
+            (0.01, 0.05): 2.0,       # 1-5%: 2 bps
+            (0.05, 0.10): 5.0,       # 5-10%: 5 bps
+            (0.10, float('inf')): 15.0,  # >10%: 15 bps
+        }
+        model = PiecewiseSpread(breakpoints)
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
+
+        # Test each range
+        cost_small = model.estimate_spread('BTCUSDT', 5_000, market_state)  # 0.5% VPR
+        cost_medium = model.estimate_spread('BTCUSDT', 30_000, market_state)  # 3% VPR
+        cost_large = model.estimate_spread('BTCUSDT', 70_000, market_state)  # 7% VPR
+        cost_xlarge = model.estimate_spread('BTCUSDT', 150_000, market_state)  # 15% VPR
+
+        assert cost_small == 0.5
+        assert cost_medium == 2.0
+        assert cost_large == 5.0
+        assert cost_xlarge == 15.0
+
+    def test_piecewise_spread_boundary(self):
+        """PiecewiseSpread handles range boundaries correctly."""
+        from tools.factors.portfolio.cost_models import PiecewiseSpread
+
+        breakpoints = {
+            (0.0, 0.01): 0.5,
+            (0.01, 0.10): 2.5,
+        }
+        model = PiecewiseSpread(breakpoints, default_spread_bps=10.0)
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
+
+        # Exactly at boundary (1%)
+        cost_boundary = model.estimate_spread('BTCUSDT', 10_000, market_state)  # 1% VPR
+        assert cost_boundary == 2.5  # Should be in second range
+
+    def test_piecewise_spread_default_fallback(self):
+        """PiecewiseSpread uses default when no range matches."""
+        from tools.factors.portfolio.cost_models import PiecewiseSpread
+
+        breakpoints = {
+            (0.0, 0.01): 0.5,
+        }
+        model = PiecewiseSpread(breakpoints, default_spread_bps=10.0)
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
+
+        # VPR > 1% (outside defined ranges)
+        cost = model.estimate_spread('BTCUSDT', 20_000, market_state)  # 2% VPR
+
+        assert cost == 10.0
+
+
+class TestVolumeBasedSlippage:
+    """Tests for VolumeBasedSlippage model."""
+
+    def test_volume_based_slippage_formula(self):
+        """VolumeBasedSlippage uses formula: base + (alpha × VPR × 100)."""
+        from tools.factors.portfolio.cost_models import VolumeBasedSlippage
+
+        model = VolumeBasedSlippage(
+            base_slippage_bps=0.5,
+            alpha=10.0,
+        )
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
+
+        # $10K order with $1M volume = 1% VPR
+        # Slippage = 0.5 + (10.0 × 0.01 × 100) = 0.5 + 10 = 10.5 bps
+        cost = model.estimate_slippage('BTCUSDT', 10_000, market_state)
+
+        expected = 0.5 + (10.0 * 0.01 * 100)
+        assert abs(cost - expected) < 0.001
+
+    def test_volume_based_slippage_scales_linearly(self):
+        """VolumeBasedSlippage scales linearly with order size."""
+        from tools.factors.portfolio.cost_models import VolumeBasedSlippage
+
+        model = VolumeBasedSlippage(base_slippage_bps=0.5, alpha=10.0)
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
+
+        cost_1x = model.estimate_slippage('BTCUSDT', 10_000, market_state)
+        cost_2x = model.estimate_slippage('BTCUSDT', 20_000, market_state)
+
+        # Variable part should double
+        # cost_1x = 0.5 + 10 = 10.5
+        # cost_2x = 0.5 + 20 = 20.5
+        # Ratio: (20.5 - 0.5) / (10.5 - 0.5) = 2.0
+        ratio = (cost_2x - 0.5) / (cost_1x - 0.5)
+        assert abs(ratio - 2.0) < 0.01
+
+    def test_volume_based_slippage_zero_volume(self):
+        """VolumeBasedSlippage handles zero volume."""
+        from tools.factors.portfolio.cost_models import VolumeBasedSlippage
+
+        model = VolumeBasedSlippage(base_slippage_bps=0.5)
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 0})
+
+        cost = model.estimate_slippage('BTCUSDT', 10_000, market_state)
+
+        # Should return base × 5
+        assert cost == 0.5 * 5
+
+
+class TestAlmgrenChrissImpact:
+    """Tests for AlmgrenChrissImpact model."""
+
+    def test_almgren_chriss_permanent_impact(self):
+        """AlmgrenChrissImpact computes permanent impact correctly."""
+        from tools.factors.portfolio.cost_models import AlmgrenChrissImpact
+
+        model = AlmgrenChrissImpact(
+            eta=0.1,
+            gamma=0.0,  # No temporary impact for this test
+            default_execution_time_hours=1.0,
+        )
+
+        order_size = 100_000
+        daily_volume = 1_000_000_000
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': daily_volume})
+
+        impact = model.estimate_impact('BTCUSDT', order_size, market_state)
+
+        # Permanent: 0.1 × (100_000 / 1_000_000_000) × 10000 = 0.1 bps
+        expected_permanent = 0.1 * (order_size / daily_volume) * 10000
+
+        assert abs(impact - expected_permanent) < 0.001
+
+    def test_almgren_chriss_temporary_impact(self):
+        """AlmgrenChrissImpact computes temporary impact correctly."""
+        from tools.factors.portfolio.cost_models import AlmgrenChrissImpact
+
+        model = AlmgrenChrissImpact(
+            eta=0.0,  # No permanent impact for this test
+            gamma=0.5,
+            default_execution_time_hours=1.0,
+        )
+
+        order_size = 100_000
+        daily_volume = 1_000_000_000
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': daily_volume})
+
+        impact = model.estimate_impact('BTCUSDT', order_size, market_state)
+
+        # Temporary: 0.5 × (100_000 / 1hr) / (1_000_000_000 / 24hr) × 10000
+        execution_rate = order_size / 1.0
+        volume_rate = daily_volume / 24
+        expected_temporary = 0.5 * (execution_rate / volume_rate) * 10000
+
+        assert abs(impact - expected_temporary) < 0.001
+
+    def test_almgren_chriss_full_impact(self):
+        """AlmgrenChrissImpact sums permanent and temporary components."""
+        from tools.factors.portfolio.cost_models import AlmgrenChrissImpact
+
+        model = AlmgrenChrissImpact(
+            eta=0.1,
+            gamma=0.5,
+            default_execution_time_hours=1.0,
+        )
+
+        order_size = 100_000
+        daily_volume = 1_000_000_000
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': daily_volume})
+
+        impact = model.estimate_impact('BTCUSDT', order_size, market_state)
+
+        # Manual calculation
+        vpr = order_size / daily_volume
+        permanent = 0.1 * vpr * 10000
+        execution_rate = order_size / 1.0
+        volume_rate = daily_volume / 24
+        temporary = 0.5 * (execution_rate / volume_rate) * 10000
+        expected = permanent + temporary
+
+        assert abs(impact - expected) < 0.001
+
+    def test_almgren_chriss_execution_time_effect(self):
+        """AlmgrenChrissImpact: faster execution → higher temporary impact."""
+        from tools.factors.portfolio.cost_models import AlmgrenChrissImpact
+
+        # Fast execution (0.5 hours)
+        model_fast = AlmgrenChrissImpact(
+            eta=0.1,
+            gamma=0.5,
+            default_execution_time_hours=0.5,
+        )
+
+        # Slow execution (2 hours)
+        model_slow = AlmgrenChrissImpact(
+            eta=0.1,
+            gamma=0.5,
+            default_execution_time_hours=2.0,
+        )
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000_000})
+
+        impact_fast = model_fast.estimate_impact('BTCUSDT', 100_000, market_state)
+        impact_slow = model_slow.estimate_impact('BTCUSDT', 100_000, market_state)
+
+        # Faster execution should have higher impact (higher urgency)
+        assert impact_fast > impact_slow
+
+    def test_almgren_chriss_zero_volume(self):
+        """AlmgrenChrissImpact handles zero volume."""
+        from tools.factors.portfolio.cost_models import AlmgrenChrissImpact
+
+        model = AlmgrenChrissImpact()
+
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 0})
+
+        impact = model.estimate_impact('BTCUSDT', 100_000, market_state)
+
+        # Should return prohibitive impact
+        assert impact == 100.0
