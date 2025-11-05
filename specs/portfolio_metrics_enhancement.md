@@ -1,5 +1,37 @@
 # Portfolio Management Metrics Enhancement Specification
 
+**Document Version:** 1.1
+**Created:** 2024-10-15
+**Last Updated:** 2025-01-05
+**Status:** Phase 1 Complete ✅ | Phases 2-4 Planned
+
+## Implementation Status
+
+### ✅ Phase 1: Core Transaction Cost Metrics (COMPLETE)
+- **Completed:** November 2024
+- **Summary:** `docs/portfolio_metrics_phase1_summary.md`
+- **Metrics Added:** 20+ transaction cost and efficiency metrics
+- **Bug Fixes:** Annualized return calculation, configurable annualization
+- **Tests:** 10/10 passing
+- **Next:** See `specs/cost_model_integration.md` for cost model improvements
+
+### 📋 Phase 2: Portfolio Construction Metrics (PLANNED)
+- **Status:** Not started
+- **Dependencies:** None (can start now)
+- **Estimated Duration:** 3-4 days
+
+### 📋 Phase 3: Advanced Analysis (PLANNED)
+- **Status:** Not started
+- **Dependencies:** Phase 2 complete
+- **Estimated Duration:** 4-5 days
+
+### 📋 Phase 4: Documentation & Polish (PLANNED)
+- **Status:** Not started
+- **Dependencies:** Phases 2-3 complete
+- **Estimated Duration:** 2-3 days
+
+---
+
 ## Executive Summary
 
 This specification outlines enhancements to the portfolio performance metrics system, focusing on **portfolio management-specific metrics** rather than trade-based metrics. The key insight is that portfolio management involves continuous rebalancing, not discrete trades, so metrics should focus on turnover efficiency, transaction costs, and portfolio construction quality.

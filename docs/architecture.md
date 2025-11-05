@@ -43,21 +43,26 @@ src/tools/
 │   └── samplers/
 │       ├── information_bars.py  # Dollar volume, volume, tick bars
 │       └── time_aggregation.py  # Time-based and grouped aggregation
-└── factors/                # Multi-asset factor analysis
+├── factors/                # Multi-asset factor analysis
+│   ├── __init__.py        # Public API
+│   ├── exceptions.py      # Factor-specific errors
+│   ├── pipeline.py        # End-to-end pipeline
+│   ├── core/
+│   │   ├── base.py       # DataLoader abstract class
+│   │   └── types.py      # Weighting schemes, enums
+│   ├── loaders/
+│   │   └── s3_loader.py  # S3/MinIO Delta Lake loader
+│   ├── transforms/
+│   │   └── pivot.py      # Long ↔ Wide format conversion
+│   └── portfolio/
+│       ├── weights.py    # Portfolio weighting schemes
+│       ├── backtest.py   # Backtesting engine
+│       ├── returns.py    # Return calculation
+│       └── metrics.py    # Performance metrics
+└── market_data/            # Market microstructure analysis (NEW)
     ├── __init__.py        # Public API
-    ├── exceptions.py      # Factor-specific errors
-    ├── pipeline.py        # End-to-end pipeline
-    ├── core/
-    │   ├── base.py       # DataLoader abstract class
-    │   └── types.py      # Weighting schemes, enums
-    ├── loaders/
-    │   └── s3_loader.py  # S3/MinIO Delta Lake loader
-    ├── transforms/
-    │   └── pivot.py      # Long ↔ Wide format conversion
-    └── portfolio/
-        ├── weights.py    # Portfolio weighting schemes
-        ├── backtest.py   # Backtesting engine
-        └── metrics.py    # Performance metrics
+    ├── spread_analyzer.py # Bid-ask spread analysis
+    └── impact_estimator.py # Market impact estimation
 ```
 
 ## Design Principles
@@ -89,3 +94,45 @@ The library uses explicit error handling with a well-defined exception hierarchy
 - `FactorValidationError`: Invalid factor configuration
 
 No silent failures - all errors are raised explicitly with clear messages.
+
+## Market Microstructure Module
+
+The `market_data` module provides tools for analyzing transaction costs and market impact, essential for realistic backtesting and portfolio optimization.
+
+### Components
+
+**SpreadAnalyzer** - Bid-ask spread analysis
+- Compute spreads from order book data (bid/ask prices)
+- Effective spread estimation from trade executions
+- Statistical analysis: mean, median, percentiles, time-weighted average
+- Rolling spread statistics over time windows
+- Spread distribution analysis
+
+**ImpactEstimator** - Market impact estimation
+- Kyle's lambda calibration from historical trades
+- Square-root impact model: `Impact = λ × √(Order_Size / Daily_Volume)`
+- Linear impact model for comparison
+- Almgren-Chriss model (permanent + temporary impact)
+- Order book depth simulation
+- Portfolio-level impact aggregation
+- Volume participation rate (VPR) calculation
+
+### Use Cases
+
+1. **Realistic Backtesting**: Replace fixed transaction costs with dynamic models
+2. **Portfolio Sizing**: Estimate capacity limits based on impact
+3. **Execution Analysis**: Compare different execution strategies
+4. **Cost Attribution**: Decompose costs into spread vs impact components
+
+### Integration
+
+The market_data module integrates with the portfolio backtesting engine:
+- `PortfolioBacktest` can use cost models from market_data
+- See `specs/cost_model_integration.md` for integration plan
+- See `examples/14_trade_level_impact_and_spread.ipynb` for usage examples
+
+### References
+
+- Research: `docs/market_impact_and_slippage.md`
+- Validation: `examples/SPREAD_COMPARISON_FINDINGS.md`
+- Specification: `specs/cost_model_integration.md`
