@@ -1,4 +1,4 @@
-# Trading Tools Library
+do# Trading Tools Library
 
 A production-grade, multi-backend library for trading analytics with technical indicators, data sampling tools, and multi-asset factor analysis.
 
@@ -9,11 +9,12 @@ A production-grade, multi-backend library for trading analytics with technical i
 - **Data Sampling Tools**: Information-driven bars and time-based aggregation
 - **Multi-Asset Factor Analysis**: Cross-sectional ranking and portfolio construction
 - **Portfolio Backtesting**: Realistic backtesting with transaction costs and rebalancing
+- **Transaction Cost Models**: 9 calibrated cost models (spread, slippage, market impact)
 - **S3/MinIO Integration**: Load data directly from Delta Lake on S3-compatible storage
-- **Type-Safe**: Full type hints throughout the codebase
+- **Type-Safe**: Full type hints throughout the codebase (Pydantic for cost models)
 - **Explicit Error Handling**: No silent failures - all errors are explicit
 - **Backend-Agnostic**: Write once, run on any backend
-- **Extensible**: Easy to add custom indicators and samplers
+- **Extensible**: Easy to add custom indicators, samplers, and cost models
 
 ## Documentation
 
@@ -21,8 +22,12 @@ A production-grade, multi-backend library for trading analytics with technical i
 - **[Architecture](docs/architecture.md)** - System design and principles
 - **[Indicators](docs/indicators.md)** - Technical indicators and sampling tools
 - **[Factors](docs/factors.md)** - Multi-asset factor analysis and backtesting
+- **[Transaction Cost Models](docs/transaction_cost_models.md)** - Comprehensive cost modeling guide
+- **[Cost Models API](docs/cost_models_api.md)** - API reference for all cost models
 
-## Quick Example
+## Quick Examples
+
+### Technical Indicators
 
 ```python
 from tools.indicators import SMA, RSI, IndicatorExecutor
@@ -35,6 +40,38 @@ df = pd.DataFrame({'close': [100, 102, 101, 103, 105, 104, 106, 108, 107, 109]})
 executor = IndicatorExecutor()
 result = executor.compute_multiple([SMA(period=5), RSI(period=5)], df)
 print(result)
+```
+
+### Transaction Cost Models
+
+```python
+from tools.factors.portfolio.backtest import PortfolioBacktest
+from tools.factors.portfolio.cost_models import (
+    TransactionCostModel,
+    TieredSpread,
+    KyleLambdaImpact,
+)
+
+# Compose realistic cost model
+cost_model = TransactionCostModel(
+    spread=TieredSpread(
+        small_order_bps=0.5,   # <1% daily volume
+        medium_order_bps=2.5,  # 1-10% daily volume
+        large_order_bps=9.0,   # >10% daily volume
+    ),
+    market_impact=KyleLambdaImpact(
+        lambda_params={'BTCUSDT': 0.00032, 'ETHUSDT': 0.00045},
+    ),
+)
+
+# Run backtest with realistic costs
+backtest = PortfolioBacktest(
+    rebalancing_freq='1D',
+    cost_model=cost_model,
+    initial_capital=100_000,
+)
+results = backtest.run(prices, weights, volumes)
+print(f"Cost drag: {results['summary']['transaction_costs_pct']:.2f}%")
 ```
 
 ## License
