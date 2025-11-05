@@ -1,8 +1,8 @@
 """
 Real-time WebSocket stream consumer for live trading.
 
-This module streams real-time trade data from Binance and creates dollar volume bars
-on-the-fly for immediate use in trading decisions.
+Streams real-time trade data from Binance with async callbacks.
+Bar aggregation can be added separately using tools.sampling module.
 """
 
 import asyncio
@@ -18,7 +18,7 @@ except ImportError:
     AsyncClient = None
     BinanceSocketManager = None
 
-from ..data.bar_processor import BarProcessor
+from ..core.exceptions import StreamError
 
 logger = logging.getLogger(__name__)
 

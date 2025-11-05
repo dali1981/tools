@@ -1,13 +1,12 @@
 """
 Order execution manager for Binance testnet/live trading.
 
-Translates RL model actions into actual market orders and manages positions.
+Executes market orders and manages positions for algorithmic trading strategies.
 """
 
 import logging
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Tuple, Union
 from datetime import datetime
-from enum import Enum
 
 try:
     from binance.client import Client
@@ -16,22 +15,17 @@ except ImportError:
     Client = None
     BinanceAPIException = None
 
+from ..core.types import OrderSide
+from ..core.exceptions import OrderExecutionError, InsufficientBalanceError, ExchangeAPIError
+
 logger = logging.getLogger(__name__)
-
-
-class Action(Enum):
-    """Trading actions."""
-    HOLD = 0
-    BUY = 1
-    SELL = 2
 
 
 class OrderExecutor:
     """
     Executes trading orders on Binance (testnet or live).
 
-    Translates RL actions (BUY/SELL/HOLD) into market orders and manages
-    position state per symbol.
+    Manages market orders and position state per symbol with commission tracking.
 
     Example:
         >>> executor = OrderExecutor(
@@ -40,10 +34,18 @@ class OrderExecutor:
         ...     testnet=True
         ... )
         >>>
-        >>> # Execute BUY action
+        >>> # Execute BUY action (using int: 0=HOLD, 1=BUY, 2=SELL)
         >>> result = executor.execute_action(
         ...     symbol="BTCUSDT",
-        ...     action=Action.BUY,
+        ...     action=1,  # BUY
+        ...     price=67000.0,
+        ...     max_position_size=1000
+        ... )
+        >>>
+        >>> # Or use string action
+        >>> result = executor.execute_action(
+        ...     symbol="BTCUSDT",
+        ...     action="BUY",
         ...     price=67000.0,
         ...     max_position_size=1000
         ... )
@@ -101,7 +103,7 @@ class OrderExecutor:
     def execute_action(
         self,
         symbol: str,
-        action: int,  # or Action enum
+        action: Union[int, str],  # 0/1/2 or "HOLD"/"BUY"/"SELL"
         price: float,
         max_position_size: float,
     ) -> Dict:
@@ -110,7 +112,9 @@ class OrderExecutor:
 
         Args:
             symbol: Trading symbol (e.g., "BTCUSDT")
-            action: Action to execute (0=HOLD, 1=BUY, 2=SELL)
+            action: Action to execute - accepts:
+                   - int: 0=HOLD, 1=BUY, 2=SELL
+                   - str: "HOLD", "BUY", "SELL"
             price: Current market price
             max_position_size: Maximum position size in USD
 
@@ -123,33 +127,38 @@ class OrderExecutor:
                 "quantity": float,
                 "price": float,
                 "commission": float,
-                "message": str
+                "message": str,
+                "side": str  # "BUY" or "SELL"
             }
         """
-        # Convert int to Action
+        # Normalize action to uppercase string
         if isinstance(action, int):
-            action = Action(action)
+            action_map = {0: "HOLD", 1: "BUY", 2: "SELL"}
+            action_str = action_map.get(action, "HOLD")
+        else:
+            action_str = str(action).upper()
 
         # Initialize result
         result = {
-            "action": action.name,
+            "action": action_str,
             "executed": False,
             "order_id": None,
             "quantity": 0.0,
             "price": price,
             "commission": 0.0,
             "message": "",
+            "side": None,
         }
 
         # Get current position
         position = self.get_position(symbol)
 
         # Execute action
-        if action == Action.HOLD:
+        if action_str == "HOLD":
             result["message"] = "HOLD - No action taken"
             return result
 
-        elif action == Action.BUY:
+        elif action_str == "BUY":
             # Only buy if not already long
             if position["quantity"] > 0:
                 result["message"] = "Already long - skipping BUY"
@@ -158,7 +167,7 @@ class OrderExecutor:
             # Execute buy order
             return self._execute_buy(symbol, price, max_position_size)
 
-        elif action == Action.SELL:
+        elif action_str == "SELL":
             # Only sell if currently long
             if position["quantity"] == 0:
                 result["message"] = "No position - skipping SELL"
