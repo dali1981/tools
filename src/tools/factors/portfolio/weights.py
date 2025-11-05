@@ -131,7 +131,7 @@ class PortfolioWeights:
 
             if not valid_mask.any():
                 # All values are NaN - set all weights to 0
-                weights = {f"{symbol}_weight": 0.0 for symbol in symbols}
+                weights = {symbol: 0.0 for symbol in symbols}
             else:
                 # Get valid values and their indices
                 valid_values = factor_values[valid_mask]
@@ -150,11 +150,11 @@ class PortfolioWeights:
                     # This is edge case where factor has no cross-sectional variation
                     normalized = np.zeros_like(demeaned)
 
-                # Create weight dict
-                weights = {f"{symbol}_weight": 0.0 for symbol in symbols}
+                # Create weight dict (use symbol names directly, no _weight suffix)
+                weights = {symbol: 0.0 for symbol in symbols}
                 for i, valid_idx in enumerate(valid_indices):
                     symbol = symbols[valid_idx]
-                    weights[f"{symbol}_weight"] = float(normalized[i])
+                    weights[symbol] = float(normalized[i])
 
             # Add timestamp
             weights[timestamp_column] = timestamp

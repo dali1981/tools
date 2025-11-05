@@ -27,15 +27,44 @@ class PerformanceMetrics:
         max_dd = metrics.max_drawdown(portfolio_values)
     """
 
-    def __init__(self):
-        # Annualization factors
-        self.annualization_factors = {
-            "1min": 252 * 24 * 60,
-            "5min": 252 * 24 * 12,
-            "1H": 252 * 24,
-            "1D": 252,
-            "1W": 52,
+    def __init__(self, asset_class: str = 'crypto'):
+        """
+        Initialize performance metrics calculator.
+
+        Args:
+            asset_class: Type of asset for annualization ('crypto', 'equity', 'forex')
+                - crypto: 365 days/year (24/7 trading)
+                - equity: 252 days/year (traditional market hours)
+                - forex: 260 days/year (weekday trading)
+        """
+        self.asset_class = asset_class
+
+        # Annualization factors by asset class
+        self.annualization_factors_map = {
+            'crypto': {
+                "1min": 365 * 24 * 60,
+                "5min": 365 * 24 * 12,
+                "1H": 365 * 24,
+                "1D": 365,
+                "1W": 52,
+            },
+            'equity': {
+                "1min": 252 * 6.5 * 60,  # 6.5 hour trading day
+                "5min": 252 * 6.5 * 12,
+                "1H": 252 * 6.5,
+                "1D": 252,
+                "1W": 52,
+            },
+            'forex': {
+                "1min": 260 * 24 * 60,
+                "5min": 260 * 24 * 12,
+                "1H": 260 * 24,
+                "1D": 260,
+                "1W": 52,
+            }
         }
+
+        self.annualization_factors = self.annualization_factors_map[asset_class]
 
     def compute_all(
         self,
@@ -47,20 +76,32 @@ class PerformanceMetrics:
         Compute all performance metrics.
 
         Args:
-            results: Backtest results DataFrame from PortfolioBacktest
-            frequency: Data frequency for annualization ('1D', '1H', etc.)
+            results: Backtest results DataFrame from PortfolioBacktest with columns:
+                - period_return: Net period returns (after transaction costs)
+                - portfolio_value: Portfolio value over time
+                - turnover: Portfolio turnover per period
+                - transaction_costs: Transaction costs per period
+            frequency: Data frequency for annualization ('1D', '1H', '5min', etc.)
             risk_free_rate: Annual risk-free rate (default: 0.0)
 
         Returns:
-            Dictionary with all metrics
+            Dictionary with categorized metrics:
+            - returns: Basic return statistics
+            - risk: Volatility and risk-adjusted ratios
+            - drawdown: Drawdown analysis
+            - transaction_costs: Basic transaction metrics
+            - cost_efficiency: PM-specific cost efficiency metrics (NEW)
+            - gross_vs_net: Gross/net performance attribution (NEW)
         """
         # Convert to numpy for computation
         returns = results["period_return"].to_numpy()
-        returns = returns[returns != 0]  # Exclude zero returns
-
         portfolio_values = results["portfolio_value"].to_numpy()
         turnover = results["turnover"].to_numpy()
         transaction_costs = results["transaction_costs"].to_numpy()
+
+        # Filter out rows with zero returns (if needed) - but keep arrays aligned
+        # Actually, don't filter - zero returns are valid (e.g., no positions)
+        # The old code filtered returns which broke array alignment
 
         # Returns metrics
         returns_metrics = self._compute_returns_metrics(returns, frequency)
@@ -73,17 +114,30 @@ class PerformanceMetrics:
         # Drawdown metrics
         drawdown_metrics = self._compute_drawdown_metrics(portfolio_values)
 
-        # Transaction metrics
+        # Transaction metrics (basic)
+        initial_capital = portfolio_values[0] if len(portfolio_values) > 0 else 100000
         transaction_metrics = self._compute_transaction_metrics(
-            turnover, transaction_costs, portfolio_values[0]
+            turnover, transaction_costs, initial_capital
         )
 
-        # Combine all metrics
+        # Cost efficiency metrics (NEW)
+        cost_efficiency_metrics = self._compute_cost_efficiency_metrics(
+            returns, turnover, transaction_costs, portfolio_values, frequency
+        )
+
+        # Gross vs net metrics (NEW)
+        gross_vs_net_metrics = self._compute_gross_vs_net_metrics(
+            returns, transaction_costs, portfolio_values, frequency, risk_free_rate
+        )
+
+        # Organize metrics by category
         return {
-            **returns_metrics,
-            **risk_metrics,
-            **drawdown_metrics,
-            **transaction_metrics,
+            'returns': returns_metrics,
+            'risk': risk_metrics,
+            'drawdown': drawdown_metrics,
+            'transaction_costs': transaction_metrics,
+            'cost_efficiency': cost_efficiency_metrics,
+            'gross_vs_net': gross_vs_net_metrics,
         }
 
     def _compute_returns_metrics(
@@ -104,9 +158,10 @@ class PerformanceMetrics:
         std_return = np.std(returns, ddof=1)
         total_return = np.prod(1 + returns) - 1
 
-        # Annualize
-        annualization = self.annualization_factors.get(frequency, 252)
-        annualized_return = (1 + mean_return) ** annualization - 1
+        # Annualize using geometric mean (correct compounding)
+        annualization = self.annualization_factors.get(frequency, 365)
+        n_periods = len(returns)
+        annualized_return = (1 + total_return) ** (annualization / n_periods) - 1
 
         return {
             "mean_return": mean_return,
@@ -166,7 +221,10 @@ class PerformanceMetrics:
         drawdowns = (cumulative_values - running_max) / running_max
         max_drawdown = abs(np.min(drawdowns))
 
-        annualized_return = (1 + mean_return) ** annualization - 1
+        # Use correct annualized return calculation
+        total_return = np.prod(1 + returns) - 1
+        n_periods = len(returns)
+        annualized_return = (1 + total_return) ** (annualization / n_periods) - 1
         calmar_ratio = annualized_return / max_drawdown if max_drawdown > 0 else 0.0
 
         return {
@@ -231,6 +289,203 @@ class PerformanceMetrics:
             "total_transaction_costs": total_costs,
             "transaction_costs_pct": (total_costs / initial_capital * 100),
             "num_rebalances": np.sum(turnover > 0),
+        }
+
+    def _compute_cost_efficiency_metrics(
+        self,
+        returns: np.ndarray,
+        turnover: np.ndarray,
+        transaction_costs: np.ndarray,
+        portfolio_values: np.ndarray,
+        frequency: str,
+    ) -> Dict:
+        """
+        Compute transaction cost efficiency metrics.
+
+        Focus on portfolio management perspective: returns per unit turnover,
+        cost drag analysis, and breakeven calculations.
+
+        Args:
+            returns: Period returns (net, after costs)
+            turnover: Turnover per period
+            transaction_costs: Costs per period
+            portfolio_values: Portfolio values over time
+            frequency: Data frequency for annualization
+
+        Returns:
+            Dictionary with cost efficiency metrics
+        """
+        if len(returns) == 0 or len(turnover) == 0:
+            return {
+                "turnover_efficiency": 0.0,
+                "gross_turnover_efficiency": 0.0,
+                "cost_per_turnover_bps": 0.0,
+                "avg_cost_per_rebalance": 0.0,
+                "required_return_to_breakeven": 0.0,
+                "cost_drag_pct": 0.0,
+                "cost_drag_bps": 0.0,
+                "annualized_cost_drag": 0.0,
+            }
+
+        # Basic totals
+        total_turnover = np.sum(turnover)
+        total_costs = np.sum(transaction_costs)
+        num_rebalances = np.sum(turnover > 0)
+
+        # Net and gross returns
+        net_total_return = np.prod(1 + returns) - 1
+
+        # Reconstruct gross returns by adding back costs as % of portfolio value
+        # Match array lengths carefully
+        n_returns = len(returns)
+        n_values = len(portfolio_values)
+
+        if n_values == n_returns:
+            # Same length: use portfolio values directly
+            gross_returns = returns + (transaction_costs / portfolio_values)
+        elif n_values == n_returns + 1:
+            # Portfolio values include initial value: use all but last
+            gross_returns = returns + (transaction_costs / portfolio_values[:n_returns])
+        else:
+            # Fallback: use first n_returns values
+            gross_returns = returns + (transaction_costs / portfolio_values[:n_returns])
+
+        gross_total_return = np.prod(1 + gross_returns) - 1
+
+        # Turnover efficiency: return per unit of turnover
+        turnover_efficiency = net_total_return / total_turnover if total_turnover > 0 else 0.0
+        gross_turnover_efficiency = gross_total_return / total_turnover if total_turnover > 0 else 0.0
+
+        # Cost per turnover in basis points
+        cost_per_turnover_bps = (total_costs / total_turnover) * 10000 if total_turnover > 0 else 0.0
+
+        # Breakeven analysis
+        avg_cost_per_rebalance = total_costs / num_rebalances if num_rebalances > 0 else 0.0
+        initial_capital = portfolio_values[0]
+        required_return_to_breakeven = avg_cost_per_rebalance / initial_capital if initial_capital > 0 else 0.0
+
+        # Cost drag
+        cost_drag = gross_total_return - net_total_return
+        cost_drag_pct = (cost_drag / gross_total_return * 100) if gross_total_return != 0 else 0.0
+        cost_drag_bps = cost_drag * 10000
+
+        # Annualized cost drag
+        annualization = self.annualization_factors.get(frequency, 365)
+        n_periods = len(returns)
+        annualized_cost_drag = (1 + cost_drag) ** (annualization / n_periods) - 1 if n_periods > 0 else 0.0
+
+        return {
+            "turnover_efficiency": turnover_efficiency,
+            "gross_turnover_efficiency": gross_turnover_efficiency,
+            "cost_per_turnover_bps": cost_per_turnover_bps,
+            "avg_cost_per_rebalance": avg_cost_per_rebalance,
+            "required_return_to_breakeven": required_return_to_breakeven,
+            "required_return_to_breakeven_pct": required_return_to_breakeven * 100,
+            "cost_drag_pct": cost_drag_pct,
+            "cost_drag_bps": cost_drag_bps,
+            "annualized_cost_drag": annualized_cost_drag,
+            "annualized_cost_drag_pct": annualized_cost_drag * 100,
+        }
+
+    def _compute_gross_vs_net_metrics(
+        self,
+        returns: np.ndarray,
+        transaction_costs: np.ndarray,
+        portfolio_values: np.ndarray,
+        frequency: str,
+        risk_free_rate: float,
+    ) -> Dict:
+        """
+        Compute gross vs net performance attribution.
+
+        Shows how transaction costs erode returns and risk-adjusted metrics.
+
+        Args:
+            returns: Period returns (net, after costs)
+            transaction_costs: Costs per period
+            portfolio_values: Portfolio values over time
+            frequency: Data frequency for annualization
+            risk_free_rate: Annual risk-free rate
+
+        Returns:
+            Dictionary with gross/net comparison metrics
+        """
+        if len(returns) == 0:
+            return {
+                "gross_total_return": 0.0,
+                "net_total_return": 0.0,
+                "gross_annualized_return": 0.0,
+                "net_annualized_return": 0.0,
+                "gross_sharpe": 0.0,
+                "net_sharpe": 0.0,
+                "sharpe_cost_drag": 0.0,
+                "gross_calmar": 0.0,
+                "net_calmar": 0.0,
+                "calmar_cost_drag": 0.0,
+            }
+
+        # Reconstruct gross returns by adding back costs as % of portfolio value
+        # Match array lengths carefully
+        n_returns = len(returns)
+        n_values = len(portfolio_values)
+
+        if n_values == n_returns:
+            # Same length: use portfolio values directly
+            gross_returns = returns + (transaction_costs / portfolio_values)
+        elif n_values == n_returns + 1:
+            # Portfolio values include initial value: use all but last
+            gross_returns = returns + (transaction_costs / portfolio_values[:n_returns])
+        else:
+            # Fallback: use first n_returns values
+            gross_returns = returns + (transaction_costs / portfolio_values[:n_returns])
+
+        # Total returns
+        net_total_return = np.prod(1 + returns) - 1
+        gross_total_return = np.prod(1 + gross_returns) - 1
+
+        # Annualized returns
+        annualization = self.annualization_factors.get(frequency, 365)
+        n_periods = len(returns)
+        net_annualized_return = (1 + net_total_return) ** (annualization / n_periods) - 1
+        gross_annualized_return = (1 + gross_total_return) ** (annualization / n_periods) - 1
+
+        # Sharpe ratios
+        net_mean_return = np.mean(returns)
+        gross_mean_return = np.mean(gross_returns)
+        net_volatility = np.std(returns, ddof=1)
+        gross_volatility = np.std(gross_returns, ddof=1)
+
+        net_excess_return = net_mean_return - risk_free_rate / annualization
+        gross_excess_return = gross_mean_return - risk_free_rate / annualization
+
+        net_sharpe = (net_excess_return / net_volatility * np.sqrt(annualization)) if net_volatility > 0 else 0.0
+        gross_sharpe = (gross_excess_return / gross_volatility * np.sqrt(annualization)) if gross_volatility > 0 else 0.0
+        sharpe_cost_drag = gross_sharpe - net_sharpe
+
+        # Calmar ratios
+        running_max = np.maximum.accumulate(portfolio_values)
+        drawdowns = (portfolio_values - running_max) / running_max
+        max_drawdown = abs(np.min(drawdowns))
+
+        net_calmar = net_annualized_return / max_drawdown if max_drawdown > 0 else 0.0
+        gross_calmar = gross_annualized_return / max_drawdown if max_drawdown > 0 else 0.0
+        calmar_cost_drag = gross_calmar - net_calmar
+
+        return {
+            "gross_total_return": gross_total_return,
+            "gross_total_return_pct": gross_total_return * 100,
+            "net_total_return": net_total_return,
+            "net_total_return_pct": net_total_return * 100,
+            "gross_annualized_return": gross_annualized_return,
+            "gross_annualized_return_pct": gross_annualized_return * 100,
+            "net_annualized_return": net_annualized_return,
+            "net_annualized_return_pct": net_annualized_return * 100,
+            "gross_sharpe": gross_sharpe,
+            "net_sharpe": net_sharpe,
+            "sharpe_cost_drag": sharpe_cost_drag,
+            "gross_calmar": gross_calmar,
+            "net_calmar": net_calmar,
+            "calmar_cost_drag": calmar_cost_drag,
         }
 
     def factor_attribution(

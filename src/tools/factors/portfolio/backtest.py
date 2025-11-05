@@ -8,6 +8,8 @@ import numpy as np
 
 from ..core.types import RebalanceFrequency
 from ..exceptions import BacktestError
+from ...indicators.engines import EngineFactory
+from ...indicators.engines.base import ComputeEngine
 
 
 class PortfolioBacktest:
@@ -51,11 +53,15 @@ class PortfolioBacktest:
         transaction_cost_bps: float = 10.0,
         initial_capital: float = 100_000.0,
         timestamp_column: str = "timestamp",
+        backend: str = "polars",
     ):
         self.rebalancing_freq = rebalancing_freq
         self.transaction_cost_bps = transaction_cost_bps
         self.initial_capital = initial_capital
         self.timestamp_column = timestamp_column
+
+        # Create compute engine
+        self.engine = EngineFactory.create(backend)
 
         # Validate
         if transaction_cost_bps < 0:
@@ -67,6 +73,7 @@ class PortfolioBacktest:
         self,
         prices: pl.DataFrame,
         weights: pl.DataFrame,
+        symbols: Optional[List[str]] = None,
         price_columns: Optional[List[str]] = None,
         weight_columns: Optional[List[str]] = None,
     ) -> dict:
@@ -74,8 +81,9 @@ class PortfolioBacktest:
         Run the backtest.
 
         Args:
-            prices: Wide-format price data [timestamp, SYMBOL1_close, SYMBOL2_close, ...]
-            weights: Wide-format weights [timestamp, SYMBOL1_weight, SYMBOL2_weight, ...]
+            prices: Wide-format price data [timestamp, SYMBOL1, SYMBOL2, ...] (close prices)
+            weights: Wide-format weights [timestamp, SYMBOL1, SYMBOL2, ...] (portfolio weights)
+            symbols: List of symbols to trade (auto-detected if None)
             price_columns: List of price columns (auto-detected if None)
             weight_columns: List of weight columns (auto-detected if None)
 
@@ -109,8 +117,16 @@ class PortfolioBacktest:
             # Validate columns
             self._validate_columns(prices, weights, price_columns, weight_columns)
 
+            # Rename weight columns to avoid conflict during join
+            # (both prices and weights now have symbol names as columns)
+            weights_renamed = weights.rename({
+                col: f"{col}_weight"
+                for col in weight_columns
+                if col != self.timestamp_column
+            })
+
             # Join prices and weights on timestamp
-            combined = prices.join(weights, on=self.timestamp_column, how="inner")
+            combined = prices.join(weights_renamed, on=self.timestamp_column, how="inner")
 
             if len(combined) == 0:
                 raise BacktestError("No overlapping timestamps between prices and weights")
@@ -121,31 +137,49 @@ class PortfolioBacktest:
             # Convert to pandas for easier computation
             df = combined.to_pandas()
 
-            # Extract symbols from column names
-            symbols = [col.replace("_close", "").replace("_weight", "")
-                      for col in price_columns]
-            symbols = list(set(symbols))  # Remove duplicates
+            # Extract or validate symbols
+            if symbols is None:
+                # Auto-detect symbols from price columns (columns are already symbol names)
+                symbols = [col for col in price_columns if col != self.timestamp_column]
+
+            # Validate that we have symbols
+            if not symbols:
+                raise BacktestError("No symbols found. Provide explicit symbols list or ensure DataFrame has symbol columns")
 
             # Determine rebalancing points
             rebalance_mask = self._get_rebalance_mask(df)
 
+            # Extract data to numpy arrays for fast iteration
+            timestamps = df[self.timestamp_column].values
+            prices_np = {
+                symbol: df[symbol].values if symbol in df.columns
+                else np.full(len(df), np.nan)
+                for symbol in symbols
+            }
+            weights_np = {
+                symbol: df[f"{symbol}_weight"].values if f"{symbol}_weight" in df.columns
+                else np.full(len(df), 0.0)
+                for symbol in symbols
+            }
+
             # Initialize tracking variables
-            portfolio_value = self.initial_capital
-            positions = {symbol: 0.0 for symbol in symbols}  # Number of units held
+            # For long-short portfolios: Portfolio Value = Cash + Sum(Position Market Values)
+            cash = self.initial_capital  # Cash balance (increases with shorts, decreases with longs)
+            positions = {symbol: 0.0 for symbol in symbols}  # Number of units held (can be negative for shorts)
             previous_weights = {symbol: 0.0 for symbol in symbols}
 
-            # Results storage
+            # Results storage (pre-allocate for performance)
+            n_periods = len(df)
             results_list = []
 
             # Iterate through each timestep
-            for idx in range(len(df)):
-                row = df.iloc[idx]
-                timestamp = row[self.timestamp_column]
+            for idx in range(n_periods):
+                timestamp = timestamps[idx]
                 is_rebalance = rebalance_mask[idx]
 
-                # Get current prices
+                # Get current prices (from numpy arrays)
                 current_prices = {
-                    symbol: row.get(f"{symbol}_close", np.nan) for symbol in symbols
+                    symbol: prices_np[symbol][idx] for symbol in symbols
                 }
 
                 # Check for valid prices
@@ -157,15 +191,13 @@ class PortfolioBacktest:
                     # Skip this timestep if no valid prices
                     continue
 
-                # Compute current portfolio value from positions
-                current_value = sum(
+                # Compute current portfolio value from cash + position market values
+                # For long-short portfolios, this is: Cash + Sum(Positions * Prices)
+                position_values_sum = sum(
                     positions[symbol] * current_prices[symbol]
                     for symbol in valid_symbols
                 )
-
-                # Update portfolio value if we have positions
-                if current_value > 0:
-                    portfolio_value = current_value
+                portfolio_value = cash + position_values_sum
 
                 period_return = 0.0
                 turnover = 0.0
@@ -173,37 +205,52 @@ class PortfolioBacktest:
 
                 # Rebalance if needed
                 if is_rebalance or idx == 0:  # Always rebalance on first step
-                    # Get target weights
+                    # Get target weights (from numpy arrays)
                     target_weights = {
-                        symbol: row.get(f"{symbol}_weight", 0.0) for symbol in symbols
+                        symbol: weights_np[symbol][idx] for symbol in symbols
                     }
 
-                    # Compute turnover (sum of absolute weight changes)
+                    # Compute turnover (sum of absolute weight changes / 2)
+                    # Divide by 2 because buying and selling the same amount is one turnover, not two
                     turnover = sum(
                         abs(target_weights[symbol] - previous_weights.get(symbol, 0.0))
                         for symbol in valid_symbols
-                    )
+                    ) / 2.0
 
                     # Compute transaction costs
                     transaction_costs = (
                         turnover * self.transaction_cost_bps / 10000.0 * portfolio_value
                     )
 
-                    # Deduct transaction costs from portfolio value
-                    portfolio_value -= transaction_costs
+                    # Deduct transaction costs from cash
+                    cash -= transaction_costs
 
-                    # Rebalance positions
+                    # Recompute portfolio value after costs
+                    portfolio_value = cash + position_values_sum
+
+                    # Rebalance positions and update cash
+                    # First, compute old position values
+                    old_position_values = {
+                        symbol: positions[symbol] * current_prices[symbol]
+                        for symbol in valid_symbols
+                    }
+
+                    # Liquidate all positions (add to cash)
+                    cash += sum(old_position_values.values())
+
+                    # Establish new positions (subtract from cash)
                     for symbol in valid_symbols:
                         target_weight = target_weights[symbol]
                         target_value = portfolio_value * target_weight
                         positions[symbol] = target_value / current_prices[symbol]
+                        cash -= target_value
 
                     # Update previous weights
                     previous_weights = target_weights.copy()
 
                 else:
                     # No rebalance, just mark-to-market
-                    # Portfolio value already updated from positions
+                    # Portfolio value is already updated from cash + positions
                     pass
 
                 # Compute period return

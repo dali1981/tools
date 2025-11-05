@@ -52,16 +52,17 @@ class PortfolioReturns:
             - cumulative_return: Cumulative return from start (%)
             - {symbol}_position_value: Value of each position
         """
+        # Rename weight columns to avoid conflict during join
+        # Prices: [timestamp, BTCUSDT, ETHUSDT, ...] (values are prices)
+        # Weights: [timestamp, BTCUSDT, ETHUSDT, ...] (values are weights)
+        # After rename: weights → [timestamp, BTCUSDT_weight, ETHUSDT_weight, ...]
+        weights_renamed = weights.rename({
+            s: f"{s}_weight" for s in symbols
+            if s in weights.columns and s != 'timestamp'
+        })
+
         # Merge prices and weights on timestamp
-        result = prices.select('timestamp').join(
-            prices.select(['timestamp'] + [f'{s}_close' for s in symbols]),
-            on='timestamp',
-            how='inner'
-        ).join(
-            weights,
-            on='timestamp',
-            how='inner'
-        )
+        result = prices.join(weights_renamed, on='timestamp', how='inner')
 
         # Sort by timestamp
         result = result.sort('timestamp')
@@ -69,8 +70,8 @@ class PortfolioReturns:
         # Compute position values for each symbol
         position_cols = []
         for symbol in symbols:
-            price_col = f'{symbol}_close'
-            weight_col = f'{symbol}_weight'
+            price_col = symbol  # Prices use symbol name directly
+            weight_col = f"{symbol}_weight"  # Weights renamed to have _weight suffix
             position_col = f'{symbol}_position_value'
 
             if price_col in result.columns and weight_col in result.columns:

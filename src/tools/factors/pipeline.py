@@ -96,6 +96,9 @@ class FactorPipeline:
         weights = self._compute_weights(wide_data, symbols)
         print(f"✓ Computed weights for {len(weights)} timesteps")
 
+        # Step 5: Extract clean prices (symbol names as columns)
+        clean_prices = self._extract_clean_prices(wide_data, symbols)
+
         # Create summary
         summary = {
             "num_symbols": len(symbols),
@@ -105,7 +108,8 @@ class FactorPipeline:
 
         return {
             "symbol_data": symbol_data_with_indicators,
-            "wide_data": wide_data,
+            "wide_data": wide_data,  # Keep for backward compatibility
+            "prices": clean_prices,  # NEW: Clean prices for backtest/returns
             "weights": weights,
             "symbols": symbols,  # Actual processed symbols (after filtering)
             "summary": summary,
@@ -144,6 +148,40 @@ class FactorPipeline:
                 result = result.with_columns(pl.col(col).forward_fill())
 
         return result
+
+    def _extract_clean_prices(
+        self, wide_data: pl.DataFrame, symbols: List[str]
+    ) -> pl.DataFrame:
+        """
+        Extract clean price DataFrame with symbol names as columns.
+
+        Converts from wide_data format (BTCUSDT_close, ETHUSDT_close, ...)
+        to clean format (BTCUSDT, ETHUSDT, ...) containing only close prices.
+
+        Args:
+            wide_data: Wide format DataFrame with {symbol}_{field} columns
+            symbols: List of symbol names
+
+        Returns:
+            DataFrame with columns: [timestamp, SYMBOL1, SYMBOL2, ...]
+            where values are close prices
+        """
+        # Select timestamp and close price columns
+        price_columns = [f"{symbol}_close" for symbol in symbols]
+        available_cols = ['timestamp'] + [
+            col for col in price_columns if col in wide_data.columns
+        ]
+
+        clean_prices = wide_data.select(available_cols)
+
+        # Rename: BTCUSDT_close → BTCUSDT
+        rename_map = {
+            f"{symbol}_close": symbol
+            for symbol in symbols
+            if f"{symbol}_close" in wide_data.columns
+        }
+
+        return clean_prices.rename(rename_map)
 
     def _compute_indicators_per_symbol(
         self, symbol_data: Dict[str, pl.DataFrame]
