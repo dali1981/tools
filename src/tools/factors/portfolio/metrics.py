@@ -71,6 +71,8 @@ class PerformanceMetrics:
         results: pl.DataFrame,
         frequency: str = "1D",
         risk_free_rate: float = 0.0,
+        prices: Optional[pl.DataFrame] = None,
+        initial_capital: Optional[float] = None,
     ) -> Dict:
         """
         Compute all performance metrics.
@@ -81,8 +83,11 @@ class PerformanceMetrics:
                 - portfolio_value: Portfolio value over time
                 - turnover: Portfolio turnover per period
                 - transaction_costs: Transaction costs per period
+                - volume_traded: Dollar volume traded per period (optional)
             frequency: Data frequency for annualization ('1D', '1H', '5min', etc.)
             risk_free_rate: Annual risk-free rate (default: 0.0)
+            prices: Optional prices DataFrame with volume data for market comparison
+            initial_capital: Initial capital used for the backtest (inferred from first portfolio value if not provided)
 
         Returns:
             Dictionary with categorized metrics:
@@ -92,6 +97,7 @@ class PerformanceMetrics:
             - transaction_costs: Basic transaction metrics
             - cost_efficiency: PM-specific cost efficiency metrics (NEW)
             - gross_vs_net: Gross/net performance attribution (NEW)
+            - volume: Volume metrics and market comparison (NEW)
         """
         # Convert to numpy for computation
         returns = results["period_return"].to_numpy()
@@ -115,7 +121,9 @@ class PerformanceMetrics:
         drawdown_metrics = self._compute_drawdown_metrics(portfolio_values)
 
         # Transaction metrics (basic)
-        initial_capital = portfolio_values[0] if len(portfolio_values) > 0 else 100000
+        # Use provided initial_capital or infer from first portfolio value
+        if initial_capital is None:
+            initial_capital = portfolio_values[0] if len(portfolio_values) > 0 else 100000
         transaction_metrics = self._compute_transaction_metrics(
             turnover, transaction_costs, initial_capital
         )
@@ -130,6 +138,9 @@ class PerformanceMetrics:
             returns, transaction_costs, portfolio_values, frequency, risk_free_rate
         )
 
+        # Volume metrics (NEW)
+        volume_metrics = self._compute_volume_metrics(results, prices)
+
         # Organize metrics by category
         return {
             'returns': returns_metrics,
@@ -138,6 +149,7 @@ class PerformanceMetrics:
             'transaction_costs': transaction_metrics,
             'cost_efficiency': cost_efficiency_metrics,
             'gross_vs_net': gross_vs_net_metrics,
+            'volume': volume_metrics,
         }
 
     def _compute_returns_metrics(
@@ -487,6 +499,92 @@ class PerformanceMetrics:
             "net_calmar": net_calmar,
             "calmar_cost_drag": calmar_cost_drag,
         }
+
+    def _compute_volume_metrics(
+        self,
+        results: pl.DataFrame,
+        prices: Optional[pl.DataFrame] = None,
+    ) -> Dict:
+        """
+        Compute volume-based metrics.
+
+        Args:
+            results: Backtest results DataFrame with volume_traded column
+            prices: Optional prices DataFrame with volume data for market comparison
+
+        Returns:
+            Dictionary with volume metrics:
+            - total_volume_traded: Total dollar volume across all rebalances
+            - avg_volume_per_rebalance: Average volume per rebalance
+            - cumulative_volume_traded: Final cumulative volume
+            - volume_to_portfolio_ratio: Total volume / avg portfolio value
+            - market_volume_total: Total market volume (if prices provided)
+            - strategy_to_market_volume_ratio: Strategy volume / market volume
+        """
+        # Check if volume columns exist
+        if "volume_traded" not in results.columns:
+            return {
+                "total_volume_traded": 0.0,
+                "avg_volume_per_rebalance": 0.0,
+                "cumulative_volume_traded": 0.0,
+                "volume_to_portfolio_ratio": 0.0,
+            }
+
+        # Extract volume data
+        volume_traded = results["volume_traded"].to_numpy()
+        portfolio_values = results["portfolio_value"].to_numpy()
+
+        # Total and average volume
+        total_volume_traded = np.sum(volume_traded)
+
+        # Only count rebalances (where volume > 0)
+        num_rebalances = np.sum(volume_traded > 0)
+        avg_volume_per_rebalance = total_volume_traded / num_rebalances if num_rebalances > 0 else 0.0
+
+        # Final cumulative volume
+        if "cumulative_volume_traded" in results.columns:
+            cumulative_volume_traded = float(results["cumulative_volume_traded"][-1])
+        else:
+            cumulative_volume_traded = total_volume_traded
+
+        # Volume to portfolio ratio
+        avg_portfolio_value = np.mean(portfolio_values)
+        volume_to_portfolio_ratio = total_volume_traded / avg_portfolio_value if avg_portfolio_value > 0 else 0.0
+
+        volume_metrics = {
+            "total_volume_traded": float(total_volume_traded),
+            "avg_volume_per_rebalance": float(avg_volume_per_rebalance),
+            "cumulative_volume_traded": float(cumulative_volume_traded),
+            "volume_to_portfolio_ratio": float(volume_to_portfolio_ratio),
+        }
+
+        # Market volume comparison (if prices with volume data provided)
+        if prices is not None:
+            try:
+                # Extract volume columns from prices DataFrame
+                volume_columns = [col for col in prices.columns if col.endswith('_volume')]
+
+                if len(volume_columns) > 0:
+                    # Sum market volume across all symbols
+                    market_volume_total = 0.0
+                    for vol_col in volume_columns:
+                        market_vol = prices[vol_col].sum()
+                        if not np.isnan(market_vol):
+                            market_volume_total += float(market_vol)
+
+                    # Strategy to market volume ratio
+                    strategy_to_market_ratio = (
+                        total_volume_traded / market_volume_total
+                        if market_volume_total > 0 else 0.0
+                    )
+
+                    volume_metrics["market_volume_total"] = market_volume_total
+                    volume_metrics["strategy_to_market_volume_ratio"] = strategy_to_market_ratio
+            except Exception:
+                # If market volume extraction fails, just skip it
+                pass
+
+        return volume_metrics
 
     def factor_attribution(
         self,

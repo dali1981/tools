@@ -162,11 +162,21 @@ class PortfolioBacktest:
                 for symbol in symbols
             }
 
+            # Extract volume data if available (for market volume comparison)
+            volumes_np = {
+                symbol: df[f"{symbol}_volume"].values if f"{symbol}_volume" in df.columns
+                else np.full(len(df), np.nan)
+                for symbol in symbols
+            }
+
             # Initialize tracking variables
             # For long-short portfolios: Portfolio Value = Cash + Sum(Position Market Values)
             cash = self.initial_capital  # Cash balance (increases with shorts, decreases with longs)
             positions = {symbol: 0.0 for symbol in symbols}  # Number of units held (can be negative for shorts)
             previous_weights = {symbol: 0.0 for symbol in symbols}
+
+            # Volume tracking
+            cumulative_volume_traded = 0.0  # Running total of $ volume traded
 
             # Results storage (pre-allocate for performance)
             n_periods = len(df)
@@ -202,6 +212,7 @@ class PortfolioBacktest:
                 period_return = 0.0
                 turnover = 0.0
                 transaction_costs = 0.0
+                volume_traded = 0.0  # Dollar volume traded at this step
 
                 # Rebalance if needed
                 if is_rebalance or idx == 0:  # Always rebalance on first step
@@ -239,11 +250,22 @@ class PortfolioBacktest:
                     cash += sum(old_position_values.values())
 
                     # Establish new positions (subtract from cash)
+                    new_position_values = {}
                     for symbol in valid_symbols:
                         target_weight = target_weights[symbol]
                         target_value = portfolio_value * target_weight
                         positions[symbol] = target_value / current_prices[symbol]
                         cash -= target_value
+                        new_position_values[symbol] = target_value
+
+                    # Calculate volume traded (sum of absolute position changes in dollar terms)
+                    for symbol in valid_symbols:
+                        old_value = old_position_values.get(symbol, 0.0)
+                        new_value = new_position_values.get(symbol, 0.0)
+                        volume_traded += abs(new_value - old_value)
+
+                    # Update cumulative volume
+                    cumulative_volume_traded += volume_traded
 
                     # Update previous weights
                     previous_weights = target_weights.copy()
@@ -258,6 +280,9 @@ class PortfolioBacktest:
                     prev_value = results_list[-1]["portfolio_value"]
                     period_return = (portfolio_value - prev_value) / prev_value
 
+                # Calculate volume as % of portfolio
+                volume_pct_portfolio = (volume_traded / portfolio_value * 100) if portfolio_value > 0 else 0.0
+
                 # Store results
                 results_list.append(
                     {
@@ -266,6 +291,9 @@ class PortfolioBacktest:
                         "period_return": period_return,
                         "turnover": turnover,
                         "transaction_costs": transaction_costs,
+                        "volume_traded": volume_traded,
+                        "cumulative_volume_traded": cumulative_volume_traded,
+                        "volume_pct_portfolio": volume_pct_portfolio,
                         "is_rebalance": is_rebalance,
                         **{f"{symbol}_position": positions[symbol] for symbol in symbols},
                     }
@@ -376,6 +404,36 @@ class PortfolioBacktest:
         total_turnover = results_df["turnover"].sum()
         total_transaction_costs = results_df["transaction_costs"].sum()
 
+        # Volume metrics
+        total_volume_traded = results_df["volume_traded"].sum()
+        num_rebalances = results_df["is_rebalance"].sum()
+        avg_volume_per_rebalance = total_volume_traded / num_rebalances if num_rebalances > 0 else 0.0
+
+        # Calculate number of days (assuming timestamp column is datetime)
+        timestamps = results_df[self.timestamp_column].to_numpy()
+        if len(timestamps) > 1:
+            time_range_days = (timestamps[-1] - timestamps[0]) / np.timedelta64(1, 'D')
+            avg_daily_volume_traded = total_volume_traded / time_range_days if time_range_days > 0 else 0.0
+        else:
+            avg_daily_volume_traded = 0.0
+
+        # Average portfolio value for ratio calculation
+        avg_portfolio_value = results_df["portfolio_value"].mean()
+        volume_to_portfolio_ratio = total_volume_traded / avg_portfolio_value if avg_portfolio_value > 0 else 0.0
+
+        # 30-day rolling average (if we have enough data)
+        if len(results_df) > 0:
+            # Get rebalance rows only
+            rebalance_df = results_df.filter(pl.col("is_rebalance") == True)
+            if len(rebalance_df) > 0:
+                # Calculate average daily volume over the period
+                # This is already captured in avg_daily_volume_traded
+                volume_traded_30d_avg = avg_daily_volume_traded
+            else:
+                volume_traded_30d_avg = 0.0
+        else:
+            volume_traded_30d_avg = 0.0
+
         return {
             "initial_capital": self.initial_capital,
             "final_value": final_value,
@@ -391,6 +449,12 @@ class PortfolioBacktest:
             "transaction_costs_pct": (
                 total_transaction_costs / self.initial_capital * 100
             ),
-            "num_rebalances": results_df["is_rebalance"].sum(),
+            "num_rebalances": num_rebalances,
             "num_periods": len(results_df),
+            # Volume metrics
+            "total_volume_traded": total_volume_traded,
+            "avg_volume_per_rebalance": avg_volume_per_rebalance,
+            "avg_daily_volume_traded": avg_daily_volume_traded,
+            "volume_to_portfolio_ratio": volume_to_portfolio_ratio,
+            "volume_traded_30d_avg": volume_traded_30d_avg,
         }

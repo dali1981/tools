@@ -156,25 +156,31 @@ class FactorPipeline:
         Extract clean price DataFrame with symbol names as columns.
 
         Converts from wide_data format (BTCUSDT_close, ETHUSDT_close, ...)
-        to clean format (BTCUSDT, ETHUSDT, ...) containing only close prices.
+        to clean format (BTCUSDT, ETHUSDT, ...) containing close prices.
+        Also includes volume data as {SYMBOL}_volume columns.
 
         Args:
             wide_data: Wide format DataFrame with {symbol}_{field} columns
             symbols: List of symbol names
 
         Returns:
-            DataFrame with columns: [timestamp, SYMBOL1, SYMBOL2, ...]
-            where values are close prices
+            DataFrame with columns: [timestamp, SYMBOL1, SYMBOL2, ..., SYMBOL1_volume, ...]
+            where SYMBOL columns contain close prices and SYMBOL_volume contain volume data
         """
-        # Select timestamp and close price columns
+        # Select timestamp, close price, and volume columns
         price_columns = [f"{symbol}_close" for symbol in symbols]
+        volume_columns = [f"{symbol}_volume" for symbol in symbols]
+
         available_cols = ['timestamp'] + [
             col for col in price_columns if col in wide_data.columns
+        ] + [
+            col for col in volume_columns if col in wide_data.columns
         ]
 
         clean_prices = wide_data.select(available_cols)
 
         # Rename: BTCUSDT_close → BTCUSDT
+        # Keep volume as BTCUSDT_volume (to avoid collision with price)
         rename_map = {
             f"{symbol}_close": symbol
             for symbol in symbols
