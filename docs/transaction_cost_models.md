@@ -71,7 +71,7 @@ TransactionCostModel (Composition)
 ├─ SpreadModel (Optional)
 │  ├─ ConstantSpread        - Fixed spread
 │  ├─ TieredSpread          - Size-dependent
-│  ├─ EffectiveSpread       - Historical calibration
+│  ├─ CustomSpread       - Historical calibration
 │  └─ PiecewiseSpread       - Custom research
 │
 ├─ SlippageModel (Optional)
@@ -213,24 +213,27 @@ TieredSpread(
 
 **Calibration**: Based on effective spread analysis (see notebook 14)
 
-#### 3. EffectiveSpread
+#### 3. CustomSpread
 **Use Case**: Most accurate for backtesting with historical data
 
 ```python
-EffectiveSpread(
-    spreads={'BTCUSDT': 2.22, 'ETHUSDT': 5.04},
-    default_spread_bps=5.0,
+CustomSpread(
+    spreads_oneway_bps={'BTCUSDT': 1.11, 'ETHUSDT': 2.52},
+    default_spread_bps=2.5,
 )
 ```
 
 **Characteristics**:
 - Per-asset calibration from trade data
-- Median effective spread: `2 × |exec_price - midpoint| / midpoint × 10000`
+- Stores **one-way costs** (half the round-trip effective spread)
+- Effective spread formula: `2 × |exec_price - midpoint| / midpoint × 10000`
 - Most accurate when you have historical execution data
 
 **Calibration Values** (from 500K Binance trades):
-- BTCUSDT: 2.22 bps
-- ETHUSDT: 5.04 bps
+- Effective spreads (round-trip): BTCUSDT 2.22 bps, ETHUSDT 5.04 bps
+- **One-way costs (for backtesting)**: BTCUSDT 1.11 bps, ETHUSDT 2.52 bps
+
+**Important**: CustomSpread stores one-way costs. When calibrating from effective spread analysis, divide by 2.
 
 #### 4. PiecewiseSpread
 **Use Case**: Research, hypothesis testing, custom models
@@ -370,7 +373,7 @@ spreads = {
     'ETHUSDT': median(effective_spreads_eth),
 }
 
-model = EffectiveSpread(spreads)
+model = CustomSpread(spreads)
 ```
 
 #### From Order Book
@@ -568,7 +571,7 @@ from tools.factors.portfolio.cost_models import (
     TransactionCostModel,
     ConstantSpread,
     TieredSpread,
-    EffectiveSpread,
+    CustomSpread,
     KyleLambdaImpact,
 )
 
@@ -577,7 +580,7 @@ models = {
     'Constant 2.5 bps': TransactionCostModel(spread=ConstantSpread(2.5)),
     'Tiered': TransactionCostModel(spread=TieredSpread()),
     'Effective': TransactionCostModel(
-        spread=EffectiveSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04})
+        spread=CustomSpread({'BTCUSDT': 1.11, 'ETHUSDT': 2.52})
     ),
     'Tiered + Impact': TransactionCostModel(
         spread=TieredSpread(),
@@ -647,7 +650,7 @@ Cost Model              Runtime    Overhead    Orders/sec
 Zero costs              0.40s      baseline    630
 ConstantSpread          0.41s      +2.5%       610
 TieredSpread            0.41s      +2.5%       610
-EffectiveSpread         0.41s      +2.5%       610
+CustomSpread         0.41s      +2.5%       610
 Kyle + Tiered           0.43s      +7.5%       580
 Full composition        0.44s      +10%        570
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

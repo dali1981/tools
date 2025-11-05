@@ -62,9 +62,12 @@ from .base import (
 from .spread import (
     ConstantSpread,
     TieredSpread,
-    EffectiveSpread,
+    CustomSpread,
     PiecewiseSpread,
 )
+
+# Backward compatibility alias (deprecated)
+EffectiveSpread = CustomSpread
 
 # Slippage implementations
 from .slippage import (
@@ -96,7 +99,8 @@ __all__ = [
     # Spread models
     'ConstantSpread',
     'TieredSpread',
-    'EffectiveSpread',
+    'CustomSpread',
+    'EffectiveSpread',  # Backward compatibility (deprecated, use CustomSpread)
     'PiecewiseSpread',
     # Slippage models
     'ConstantSlippage',

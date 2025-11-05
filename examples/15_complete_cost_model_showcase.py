@@ -10,7 +10,7 @@ Phase 1 Models:
 - KyleLambdaImpact, LinearImpact
 
 Phase 2 Models:
-- EffectiveSpread, PiecewiseSpread
+- CustomSpread, PiecewiseSpread
 - VolumeBasedSlippage
 - AlmgrenChrissImpact
 
@@ -34,7 +34,7 @@ from tools.factors.portfolio.cost_models import (
     # Spread models
     ConstantSpread,
     TieredSpread,
-    EffectiveSpread,
+    CustomSpread,
     PiecewiseSpread,
     # Slippage models
     ConstantSlippage,
@@ -119,11 +119,12 @@ def demo_individual_models():
     print(f"   Medium order: {model.estimate_spread('BTCUSDT', order_medium, market_state):.2f} bps")
     print(f"   Large order:  {model.estimate_spread('BTCUSDT', order_large, market_state):.2f} bps")
 
-    # EffectiveSpread
-    print("\n3. EffectiveSpread (calibrated from data):")
-    model = EffectiveSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}, default_spread_bps=5.0)
-    print(f"   BTCUSDT: {model.estimate_spread('BTCUSDT', order_medium, market_state):.2f} bps (calibrated)")
-    print(f"   ETHUSDT: {model.estimate_spread('ETHUSDT', order_medium, market_state):.2f} bps (calibrated)")
+    # CustomSpread (formerly EffectiveSpread)
+    print("\n3. CustomSpread (calibrated one-way costs):")
+    # One-way costs from effective spread analysis (divide by 2)
+    model = CustomSpread(spreads_oneway_bps={'BTCUSDT': 1.11, 'ETHUSDT': 2.52}, default_spread_bps=2.5)
+    print(f"   BTCUSDT: {model.estimate_spread('BTCUSDT', order_medium, market_state):.2f} bps (one-way)")
+    print(f"   ETHUSDT: {model.estimate_spread('ETHUSDT', order_medium, market_state):.2f} bps (one-way)")
     print(f"   SOLUSDT: {model.estimate_spread('SOLUSDT', order_medium, market_state):.2f} bps (default)")
 
     # PiecewiseSpread
@@ -221,7 +222,7 @@ def demo_cost_composition():
     # Scenario 3: Realistic calibrated model
     print("\n3. Realistic Calibrated Model:")
     model = TransactionCostModel(
-        spread=EffectiveSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}),
+        spread=CustomSpread(spreads_oneway_bps={'BTCUSDT': 1.11, 'ETHUSDT': 2.52}),  # One-way costs
         market_impact=KyleLambdaImpact({'BTCUSDT': 0.00032, 'ETHUSDT': 0.00045}),
     )
     result = model.estimate_cost(orders, market_state)
@@ -279,11 +280,11 @@ def demo_backtest_integration():
     print(f"   Cost drag:    {results['summary']['transaction_costs_pct']:.2f}%")
 
     # Scenario 3: Realistic calibrated model
-    print("\n3. Realistic Calibrated Model (effective spread + Kyle's lambda):")
+    print("\n3. Realistic Calibrated Model (custom spread + Kyle's lambda):")
     backtest = PortfolioBacktest(
         rebalancing_freq='1D',
         cost_model=TransactionCostModel(
-            spread=EffectiveSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}),
+            spread=CustomSpread(spreads_oneway_bps={'BTCUSDT': 1.11, 'ETHUSDT': 2.52}),  # One-way costs
             market_impact=KyleLambdaImpact({'BTCUSDT': 0.00032, 'ETHUSDT': 0.00045}),
         ),
         initial_capital=100_000,
@@ -331,7 +332,7 @@ Available Models:
 Spread Models:
   ✓ ConstantSpread       - Fixed spread for all orders
   ✓ TieredSpread         - Size-dependent (small/medium/large)
-  ✓ EffectiveSpread      - Calibrated from historical data
+  ✓ CustomSpread         - Calibrated one-way costs from historical data
   ✓ PiecewiseSpread      - Custom VPR range breakpoints
 
 Slippage Models:

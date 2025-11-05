@@ -52,7 +52,7 @@ print(f"Cost drag: {results['summary']['transaction_costs_pct']:.2f}%")
 |-------|-------------|----------|
 | `ConstantSpread` | Fixed spread for all orders | Quick analysis, conservative |
 | `TieredSpread` | Size-dependent (small/medium/large) | Realistic, empirically calibrated |
-| `EffectiveSpread` | Per-symbol historical calibration | Most accurate for backtesting |
+| `CustomSpread` | Per-symbol historical calibration | Most accurate for backtesting |
 | `PiecewiseSpread` | Custom VPR range breakpoints | Research, hypothesis testing |
 
 ### Slippage Models
@@ -75,7 +75,7 @@ TransactionCostModel
 ├── SpreadModel (optional)
 │   ├── ConstantSpread
 │   ├── TieredSpread
-│   ├── EffectiveSpread
+│   ├── CustomSpread
 │   └── PiecewiseSpread
 ├── SlippageModel (optional)
 │   ├── ConstantSlippage
@@ -131,7 +131,7 @@ cost_model = TransactionCostModel(
 ### Realistic Calibrated Model
 ```python
 cost_model = TransactionCostModel(
-    spread=EffectiveSpread({
+    spread=CustomSpread({
         'BTCUSDT': 2.22,  # Median effective spread
         'ETHUSDT': 5.04,
     }),

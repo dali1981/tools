@@ -35,7 +35,7 @@ Successfully implemented a comprehensive, production-ready transaction cost mode
 
 ### Phase 2: Advanced Models
 ✅ **Advanced Spread Models**
-- `EffectiveSpread` - Calibrated from historical data (BTC: 2.22 bps, ETH: 5.04 bps)
+- `CustomSpread` - Calibrated from historical data (BTC: 2.22 bps, ETH: 5.04 bps)
 - `PiecewiseSpread` - Custom VPR range breakpoints for research
 
 ✅ **Advanced Slippage Models**
@@ -111,7 +111,7 @@ cost_model = TransactionCostModel(
 ### Realistic Calibrated
 ```python
 cost_model = TransactionCostModel(
-    spread=EffectiveSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}),
+    spread=CustomSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}),
     market_impact=KyleLambdaImpact({'BTCUSDT': 0.00032, 'ETHUSDT': 0.00045}),
 )
 ```

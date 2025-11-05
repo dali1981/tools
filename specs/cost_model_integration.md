@@ -462,10 +462,10 @@ class TieredSpread(SpreadModel):
             return self.large_order_bps
 ```
 
-#### EffectiveSpread
+#### CustomSpread
 
 ```python
-class EffectiveSpread(SpreadModel):
+class CustomSpread(SpreadModel):
     """
     Calibrated from historical trade executions.
 
@@ -489,7 +489,7 @@ class EffectiveSpread(SpreadModel):
                 'BTCUSDT': 2.22,  # Median effective spread
                 'ETHUSDT': 5.04,
             }
-            model = EffectiveSpread(spreads)
+            model = CustomSpread(spreads)
         """
         self.spreads = spreads
         self.default_spread_bps = default_spread_bps
@@ -1071,7 +1071,7 @@ print(results['cost_breakdown'])
 **Goal:** Add sophisticated impact models and piecewise functions
 
 **Tasks:**
-1. Implement `EffectiveSpread` (calibrated from data)
+1. Implement `CustomSpread` (calibrated from data)
 2. Implement `PiecewiseSpread` (custom functions)
 3. Implement `VolumeBasedSlippage`
 4. Implement `AlmgrenChrissImpact` (permanent + temporary)
@@ -1096,7 +1096,7 @@ lambda_btc = calibrate_kyles_lambda(trades)
 
 # Use calibrated model
 cost_model = TransactionCostModel(
-    spread=EffectiveSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}),
+    spread=CustomSpread({'BTCUSDT': 2.22, 'ETHUSDT': 5.04}),
     market_impact=KyleLambdaImpact({'BTCUSDT': lambda_btc['lambda']}),
 )
 ```
@@ -1554,7 +1554,7 @@ def test_effective_spread_vs_live():
 **Milestone:** Basic cost models work in backtests
 
 ### Week 2: Phase 2 - Advanced Models
-- **Day 8-9:** EffectiveSpread, PiecewiseSpread
+- **Day 8-9:** CustomSpread, PiecewiseSpread
 - **Day 10-11:** AlmgrenChrissImpact, OrderBookDepthImpact
 - **Day 12-13:** Calibration utilities
 - **Day 14:** Validation notebook
@@ -1642,7 +1642,7 @@ Start
 - ✅ Simple to configure
 - ⚠️ Still discrete tiers, not continuous
 
-**EffectiveSpread:**
+**CustomSpread:**
 - ✅ Calibrated from real data
 - ✅ Asset-specific
 - ⚠️ Requires historical trade data

@@ -388,50 +388,62 @@ class TestTransactionCostModel:
         assert result.spread_cost_bps == 4.0
 
 
-class TestEffectiveSpread:
-    """Tests for EffectiveSpread model."""
+class TestCustomSpread:
+    """Tests for CustomSpread model (formerly EffectiveSpread)."""
 
-    def test_effective_spread_calibrated_symbol(self):
-        """EffectiveSpread returns calibrated value for known symbols."""
-        from tools.factors.portfolio.cost_models import EffectiveSpread
+    def test_custom_spread_calibrated_symbol(self):
+        """CustomSpread returns calibrated one-way cost for known symbols."""
+        from tools.factors.portfolio.cost_models import CustomSpread
 
-        spreads = {
-            'BTCUSDT': 2.22,
-            'ETHUSDT': 5.04,
+        # One-way costs (from effective spread / 2)
+        spreads_oneway = {
+            'BTCUSDT': 1.11,  # 2.22 / 2
+            'ETHUSDT': 2.52,  # 5.04 / 2
         }
-        model = EffectiveSpread(spreads, default_spread_bps=5.0)
+        model = CustomSpread(spreads_oneway_bps=spreads_oneway, default_spread_bps=2.5)
         market_state = make_market_state()
 
         btc_cost = model.estimate_spread('BTCUSDT', 10_000, market_state)
         eth_cost = model.estimate_spread('ETHUSDT', 10_000, market_state)
 
-        assert btc_cost == 2.22
-        assert eth_cost == 5.04
+        assert btc_cost == 1.11
+        assert eth_cost == 2.52
 
-    def test_effective_spread_unknown_symbol(self):
-        """EffectiveSpread returns default for unknown symbols."""
-        from tools.factors.portfolio.cost_models import EffectiveSpread
+    def test_custom_spread_unknown_symbol(self):
+        """CustomSpread returns default for unknown symbols."""
+        from tools.factors.portfolio.cost_models import CustomSpread
 
-        spreads = {'BTCUSDT': 2.22}
-        model = EffectiveSpread(spreads, default_spread_bps=5.0)
+        spreads_oneway = {'BTCUSDT': 1.11}
+        model = CustomSpread(spreads_oneway_bps=spreads_oneway, default_spread_bps=2.5)
         market_state = make_market_state()
 
         sol_cost = model.estimate_spread('SOLUSDT', 10_000, market_state)
 
-        assert sol_cost == 5.0
+        assert sol_cost == 2.5
 
-    def test_effective_spread_size_independent(self):
-        """EffectiveSpread ignores order size."""
-        from tools.factors.portfolio.cost_models import EffectiveSpread
+    def test_custom_spread_size_independent(self):
+        """CustomSpread ignores order size."""
+        from tools.factors.portfolio.cost_models import CustomSpread
 
-        spreads = {'BTCUSDT': 2.22}
-        model = EffectiveSpread(spreads)
+        spreads_oneway = {'BTCUSDT': 1.11}
+        model = CustomSpread(spreads_oneway_bps=spreads_oneway)
         market_state = make_market_state()
 
         cost1 = model.estimate_spread('BTCUSDT', 1_000, market_state)
         cost2 = model.estimate_spread('BTCUSDT', 1_000_000, market_state)
 
-        assert cost1 == cost2 == 2.22
+        assert cost1 == cost2 == 1.11
+
+    def test_backward_compatibility_alias(self):
+        """EffectiveSpread alias still works for backward compatibility."""
+        from tools.factors.portfolio.cost_models import EffectiveSpread
+
+        spreads_oneway = {'BTCUSDT': 1.11}
+        model = EffectiveSpread(spreads_oneway_bps=spreads_oneway)
+        market_state = make_market_state()
+
+        cost = model.estimate_spread('BTCUSDT', 10_000, market_state)
+        assert cost == 1.11
 
 
 class TestPiecewiseSpread:

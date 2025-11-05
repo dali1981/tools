@@ -146,15 +146,15 @@ model = TieredSpread(
 
 **Calibration:** Based on 500K Binance trades (see `examples/14_trade_level_impact_and_spread.ipynb`)
 
-### EffectiveSpread
+### CustomSpread
 
 Calibrated from historical trade executions.
 
 ```python
-from tools.factors.portfolio.cost_models import EffectiveSpread
+from tools.factors.portfolio.cost_models import CustomSpread
 
-model = EffectiveSpread(
-    spreads={'BTCUSDT': 2.22, 'ETHUSDT': 5.04},
+model = CustomSpread(
+    spreads={'BTCUSDT': 1.11, 'ETHUSDT': 2.52},
     default_spread_bps=5.0,  # Fallback for unknown symbols
 )
 ```
@@ -405,7 +405,7 @@ See `examples/15_complete_cost_model_showcase.py` for comprehensive demonstratio
    - Use `ConstantSpread(2.5)` or `TieredSpread()`
 
 3. **Realistic Backtesting**
-   - Use `EffectiveSpread()` with calibrated values + `KyleLambdaImpact()`
+   - Use `CustomSpread()` with calibrated values + `KyleLambdaImpact()`
    - Requires volume data
 
 4. **Research / Hypothesis Testing**

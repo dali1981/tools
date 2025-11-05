@@ -122,43 +122,49 @@ class TieredSpread(SpreadModel):
             return self.large_order_bps
 
 
-class EffectiveSpread(SpreadModel):
+class CustomSpread(SpreadModel):
     """
-    Calibrated spread from historical trade executions.
+    Custom one-way spread costs for each symbol.
 
-    Uses effective spread estimates from actual trade data.
-    Can be constant (single calibrated value) or per-asset.
+    Stores pre-calibrated one-way spread costs. Can be derived from:
+    - Effective spread analysis (divide round-trip by 2)
+    - Exchange fee schedules
+    - Historical execution analysis
+    - Manual calibration
 
-    Effective spread = 2 × |execution_price - midpoint| / midpoint × 10000
+    Note: This stores ONE-WAY costs (the cost of crossing the spread once).
+    If calibrating from effective spread analysis (round-trip), divide by 2.
 
     Example:
-        # From notebook 14 calibration (500K trades)
-        spreads = {
-            'BTCUSDT': 2.22,  # Median effective spread
-            'ETHUSDT': 5.04,
+        # From notebook 14 effective spread calibration (500K trades)
+        # Effective spreads (round-trip): BTC=2.22 bps, ETH=5.04 bps
+        # One-way costs (for backtesting): divide by 2
+        spreads_oneway = {
+            'BTCUSDT': 1.11,  # One-way cost (2.22 / 2)
+            'ETHUSDT': 2.52,  # One-way cost (5.04 / 2)
         }
-        model = EffectiveSpread(spreads, default_spread_bps=5.0)
+        model = CustomSpread(spreads_oneway_bps=spreads_oneway, default_spread_bps=2.5)
 
         cost = model.estimate_spread('BTCUSDT', 10_000, market_state)
-        # Returns: 2.22 bps (calibrated from data)
+        # Returns: 1.11 bps (one-way cost)
 
         cost = model.estimate_spread('SOLUSDT', 10_000, market_state)
-        # Returns: 5.0 bps (default for unknown symbols)
+        # Returns: 2.5 bps (default for unknown symbols)
     """
 
     def __init__(
         self,
-        spreads: Dict[str, float],
-        default_spread_bps: float = 5.0,
+        spreads_oneway_bps: Dict[str, float],
+        default_spread_bps: float = 2.5,
     ):
         """
-        Initialize with calibrated spreads.
+        Initialize with calibrated one-way spread costs.
 
         Args:
-            spreads: Dict mapping symbol to effective spread (bps)
-            default_spread_bps: Fallback for unknown symbols
+            spreads_oneway_bps: Dict mapping symbol to one-way spread cost (bps)
+            default_spread_bps: Fallback one-way cost for unknown symbols
         """
-        self.spreads = spreads
+        self.spreads_oneway_bps = spreads_oneway_bps
         self.default_spread_bps = default_spread_bps
 
     def estimate_spread(
@@ -168,7 +174,7 @@ class EffectiveSpread(SpreadModel):
         market_state: MarketState,
     ) -> float:
         """
-        Return calibrated spread for symbol.
+        Return calibrated one-way spread cost for symbol.
 
         Args:
             symbol: Trading pair
@@ -176,9 +182,9 @@ class EffectiveSpread(SpreadModel):
             market_state: Market state (not used, but kept for interface)
 
         Returns:
-            Calibrated spread in basis points
+            One-way spread cost in basis points
         """
-        return self.spreads.get(symbol, self.default_spread_bps)
+        return self.spreads_oneway_bps.get(symbol, self.default_spread_bps)
 
 
 class PiecewiseSpread(SpreadModel):
