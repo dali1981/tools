@@ -11,7 +11,7 @@ from ..core.types import RebalanceFrequency
 from ..exceptions import BacktestError
 from ...indicators.engines import EngineFactory
 from ...indicators.engines.base import ComputeEngine
-from .cost_models import TransactionCostModel
+from .cost_models import TransactionCostModel, Order, MarketState
 
 
 class PortfolioBacktest:
@@ -101,6 +101,8 @@ class PortfolioBacktest:
         Args:
             prices: Wide-format price data [timestamp, SYMBOL1, SYMBOL2, ...] (close prices)
             weights: Wide-format weights [timestamp, SYMBOL1, SYMBOL2, ...] (portfolio weights)
+            volumes: Optional wide-format daily volume data [timestamp, SYMBOL1, SYMBOL2, ...]
+                     Used by market impact models to assess liquidity
             symbols: List of symbols to trade (auto-detected if None)
             price_columns: List of price columns (auto-detected if None)
             weight_columns: List of weight columns (auto-detected if None)
@@ -181,11 +183,33 @@ class PortfolioBacktest:
             }
 
             # Extract volume data if available (for market volume comparison)
-            volumes_np = {
-                symbol: df[f"{symbol}_volume"].values if f"{symbol}_volume" in df.columns
-                else np.full(len(df), np.nan)
-                for symbol in symbols
-            }
+            volumes_np = {}
+            has_volume_data = False
+            if volumes is not None:
+                # Join volume data
+                volumes_renamed = volumes.rename({
+                    col: f"{col}_volume"
+                    for col in volumes.columns
+                    if col != self.timestamp_column
+                })
+                df_with_volumes = pd.merge(
+                    df,
+                    volumes_renamed.to_pandas(),
+                    on=self.timestamp_column,
+                    how='left'
+                )
+                volumes_np = {
+                    symbol: df_with_volumes[f"{symbol}_volume"].values if f"{symbol}_volume" in df_with_volumes.columns
+                    else np.full(len(df), np.nan)
+                    for symbol in symbols
+                }
+                has_volume_data = True
+                df = df_with_volumes  # Update df to include volume columns
+            else:
+                volumes_np = {
+                    symbol: np.full(len(df), np.nan)
+                    for symbol in symbols
+                }
 
             # Initialize tracking variables
             # For long-short portfolios: Portfolio Value = Cash + Sum(Position Market Values)
@@ -247,34 +271,40 @@ class PortfolioBacktest:
                     ) / 2.0
 
                     # Compute transaction costs using cost model
-                    # Build orders list for cost estimation
+                    # Build orders list for cost estimation (using Pydantic Order objects)
                     orders = []
                     for symbol in valid_symbols:
                         weight_change = abs(target_weights[symbol] - previous_weights.get(symbol, 0.0))
                         if weight_change > 0:
                             order_size_usd = weight_change * portfolio_value
                             side = 'buy' if target_weights[symbol] > previous_weights.get(symbol, 0.0) else 'sell'
-                            orders.append({
-                                'symbol': symbol,
-                                'size_usd': order_size_usd,
-                                'side': side,
-                            })
+                            orders.append(Order(
+                                symbol=symbol,
+                                size_usd=order_size_usd,
+                                side=side,
+                            ))
 
-                    # Build market state for cost estimation
-                    market_state = {
-                        'daily_volumes': daily_volumes_dict if daily_volumes_dict else {},
-                        'prices': current_prices,
-                    }
+                    # Build market state for cost estimation (using Pydantic MarketState)
+                    # Get daily volumes from volumes_np if available
+                    daily_volumes_dict = {}
+                    if has_volume_data:
+                        for symbol in valid_symbols:
+                            vol = volumes_np[symbol][idx]
+                            if not np.isnan(vol):
+                                daily_volumes_dict[symbol] = float(vol)
+
+                    market_state = MarketState(
+                        daily_volumes=daily_volumes_dict,
+                        prices=current_prices,
+                        timestamp=pd.Timestamp(timestamp),
+                        volatility={},  # Not used yet
+                    )
 
                     # Estimate costs
                     if orders:
-                        cost_breakdown = self.cost_model.estimate_cost(
-                            orders,
-                            market_state,
-                            pd.Timestamp(timestamp)  # Convert to datetime
-                        )
+                        cost_breakdown = self.cost_model.estimate_cost(orders, market_state)
                         # Total cost in bps, convert to dollars
-                        transaction_costs = cost_breakdown['total_cost_bps'] / 10000.0 * sum(o['size_usd'] for o in orders)
+                        transaction_costs = cost_breakdown.total_cost_bps / 10000.0 * sum(o.size_usd for o in orders)
                     else:
                         transaction_costs = 0.0
 

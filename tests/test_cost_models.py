@@ -14,6 +14,16 @@ from tools.factors.portfolio.cost_models import (
 )
 
 
+def make_market_state(daily_volumes=None, prices=None, **kwargs):
+    """Helper to create MarketState with defaults."""
+    return MarketState(
+        daily_volumes=daily_volumes or {},
+        prices=prices or {},
+        timestamp=kwargs.get('timestamp', datetime.now()),
+        volatility=kwargs.get('volatility', {}),
+    )
+
+
 class TestAbstractBaseClasses:
     """Test that ABC interfaces are defined correctly."""
 
@@ -47,11 +57,7 @@ class TestConstantSpread:
         from tools.factors.portfolio.cost_models import ConstantSpread
 
         model = ConstantSpread(spread_bps=2.5)
-        market_state = MarketState(
-            daily_volumes={},
-            prices={},
-            timestamp=datetime.now(),
-        )
+        market_state = make_market_state()
 
         # Different order sizes should return same spread
         cost1 = model.estimate_spread('BTCUSDT', 1_000, market_state)
@@ -66,9 +72,10 @@ class TestConstantSpread:
         from tools.factors.portfolio.cost_models import ConstantSpread
 
         model = ConstantSpread(spread_bps=5.0)
+        market_state = make_market_state()
 
-        btc_cost = model.estimate_spread('BTCUSDT', 10_000, {}, datetime.now())
-        eth_cost = model.estimate_spread('ETHUSDT', 10_000, {}, datetime.now())
+        btc_cost = model.estimate_spread('BTCUSDT', 10_000, market_state)
+        eth_cost = model.estimate_spread('ETHUSDT', 10_000, market_state)
 
         assert btc_cost == 5.0
         assert eth_cost == 5.0
@@ -87,10 +94,10 @@ class TestTieredSpread:
             large_order_bps=9.0,
         )
 
-        market_state = {'daily_volumes': {'BTCUSDT': 1_000_000}}
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
         order_size = 5_000  # 0.5% of daily volume
 
-        cost = model.estimate_spread('BTCUSDT', order_size, market_state, datetime.now())
+        cost = model.estimate_spread('BTCUSDT', order_size, market_state)
 
         assert cost == 0.5
 
@@ -104,10 +111,10 @@ class TestTieredSpread:
             large_order_bps=9.0,
         )
 
-        market_state = {'daily_volumes': {'BTCUSDT': 1_000_000}}
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
         order_size = 50_000  # 5% of daily volume
 
-        cost = model.estimate_spread('BTCUSDT', order_size, market_state, datetime.now())
+        cost = model.estimate_spread('BTCUSDT', order_size, market_state)
 
         assert cost == 2.5
 
@@ -121,10 +128,10 @@ class TestTieredSpread:
             large_order_bps=9.0,
         )
 
-        market_state = {'daily_volumes': {'BTCUSDT': 1_000_000}}
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000})
         order_size = 150_000  # 15% of daily volume
 
-        cost = model.estimate_spread('BTCUSDT', order_size, market_state, datetime.now())
+        cost = model.estimate_spread('BTCUSDT', order_size, market_state)
 
         assert cost == 9.0
 
@@ -134,9 +141,9 @@ class TestTieredSpread:
 
         model = TieredSpread()
 
-        market_state = {'daily_volumes': {'BTCUSDT': 0}}
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 0})
 
-        cost = model.estimate_spread('BTCUSDT', 1_000, market_state, datetime.now())
+        cost = model.estimate_spread('BTCUSDT', 1_000, market_state)
 
         # Should return large order spread (worst case)
         assert cost == 9.0
@@ -147,9 +154,9 @@ class TestTieredSpread:
 
         model = TieredSpread()
 
-        market_state = {'daily_volumes': {}}  # No BTCUSDT
+        market_state = make_market_state(daily_volumes={})  # No BTCUSDT
 
-        cost = model.estimate_spread('BTCUSDT', 1_000, market_state, datetime.now())
+        cost = model.estimate_spread('BTCUSDT', 1_000, market_state)
 
         # Should return small order spread (assumes infinite liquidity fallback)
         assert cost == 0.5
@@ -163,9 +170,10 @@ class TestConstantSlippage:
         from tools.factors.portfolio.cost_models import ConstantSlippage
 
         model = ConstantSlippage(slippage_bps=1.5)
+        market_state = make_market_state()
 
-        cost1 = model.estimate_slippage('BTCUSDT', 1_000, {}, datetime.now())
-        cost2 = model.estimate_slippage('BTCUSDT', 1_000_000, {}, datetime.now())
+        cost1 = model.estimate_slippage('BTCUSDT', 1_000, market_state)
+        cost2 = model.estimate_slippage('BTCUSDT', 1_000_000, market_state)
 
         assert cost1 == 1.5
         assert cost2 == 1.5
@@ -180,12 +188,11 @@ class TestKyleLambdaImpact:
 
         model = KyleLambdaImpact(lambda_params={'BTCUSDT': 0.0003})
 
-        market_state = {}
-        daily_volume = 1_000_000_000
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000_000})
 
         # 4x order size should result in 2x impact (sqrt(4) = 2)
-        impact_1x = model.estimate_impact('BTCUSDT', 100_000, daily_volume, market_state, datetime.now())
-        impact_4x = model.estimate_impact('BTCUSDT', 400_000, daily_volume, market_state, datetime.now())
+        impact_1x = model.estimate_impact('BTCUSDT', 100_000, market_state)
+        impact_4x = model.estimate_impact('BTCUSDT', 400_000, market_state)
 
         assert abs(impact_4x / impact_1x - 2.0) < 0.01  # Within 1%
 
@@ -198,7 +205,9 @@ class TestKyleLambdaImpact:
         order_size = 100_000
         daily_volume = 1_000_000_000
 
-        impact = model.estimate_impact('BTCUSDT', order_size, daily_volume, {}, datetime.now())
+        market_state = make_market_state(daily_volumes={'BTCUSDT': daily_volume})
+
+        impact = model.estimate_impact('BTCUSDT', order_size, market_state)
 
         # Manual calculation: 0.0003 × √(100_000 / 1_000_000_000) × 10000
         # = 0.0003 × √0.0001 × 10000
@@ -214,7 +223,9 @@ class TestKyleLambdaImpact:
 
         model = KyleLambdaImpact(lambda_params={'BTCUSDT': 0.0003})
 
-        impact = model.estimate_impact('BTCUSDT', 100_000, 0, {}, datetime.now())
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 0})
+
+        impact = model.estimate_impact('BTCUSDT', 100_000, market_state)
 
         # Should return prohibitive impact
         assert impact == 100.0
@@ -228,8 +239,10 @@ class TestKyleLambdaImpact:
             default_lambda=0.0005,
         )
 
+        market_state = make_market_state(daily_volumes={'XYZUSDT': 1_000_000_000})
+
         # Unknown symbol should use default
-        impact = model.estimate_impact('XYZUSDT', 100_000, 1_000_000_000, {}, datetime.now())
+        impact = model.estimate_impact('XYZUSDT', 100_000, market_state)
 
         expected = 0.0005 * (100_000 / 1_000_000_000) ** 0.5 * 10000
 
@@ -248,7 +261,9 @@ class TestLinearImpact:
         order_size = 100_000
         daily_volume = 1_000_000_000
 
-        impact = model.estimate_impact('BTCUSDT', order_size, daily_volume, {}, datetime.now())
+        market_state = make_market_state(daily_volumes={'BTCUSDT': daily_volume})
+
+        impact = model.estimate_impact('BTCUSDT', order_size, market_state)
 
         # Manual: 0.5 × (100_000 / 1_000_000_000) × 10000 = 0.5 bps
         expected = 0.5 * (100_000 / 1_000_000_000) * 10000
@@ -261,10 +276,10 @@ class TestLinearImpact:
 
         model = LinearImpact(alpha=0.5)
 
-        daily_volume = 1_000_000_000
+        market_state = make_market_state(daily_volumes={'BTCUSDT': 1_000_000_000})
 
-        impact_1x = model.estimate_impact('BTCUSDT', 100_000, daily_volume, {}, datetime.now())
-        impact_2x = model.estimate_impact('BTCUSDT', 200_000, daily_volume, {}, datetime.now())
+        impact_1x = model.estimate_impact('BTCUSDT', 100_000, market_state)
+        impact_2x = model.estimate_impact('BTCUSDT', 200_000, market_state)
 
         assert abs(impact_2x / impact_1x - 2.0) < 0.01
 
@@ -278,18 +293,18 @@ class TestTransactionCostModel:
 
         cost_model = TransactionCostModel()  # All None
 
-        orders = [{'symbol': 'BTCUSDT', 'size_usd': 10_000, 'side': 'buy'}]
-        market_state = {
-            'daily_volumes': {'BTCUSDT': 1_000_000_000},
-            'prices': {'BTCUSDT': 50000},
-        }
+        orders = [Order(symbol='BTCUSDT', size_usd=10_000, side='buy')]
+        market_state = make_market_state(
+            daily_volumes={'BTCUSDT': 1_000_000_000},
+            prices={'BTCUSDT': 50000},
+        )
 
-        result = cost_model.estimate_cost(orders, market_state, datetime.now())
+        result = cost_model.estimate_cost(orders, market_state)
 
-        assert result['total_cost_bps'] == 0.0
-        assert result['spread_cost_bps'] == 0.0
-        assert result['slippage_cost_bps'] == 0.0
-        assert result['impact_cost_bps'] == 0.0
+        assert result.total_cost_bps == 0.0
+        assert result.spread_cost_bps == 0.0
+        assert result.slippage_cost_bps == 0.0
+        assert result.impact_cost_bps == 0.0
 
     def test_transaction_cost_model_only_spread(self):
         """TransactionCostModel with only spread works correctly."""
@@ -302,15 +317,18 @@ class TestTransactionCostModel:
             spread=ConstantSpread(2.5),
         )
 
-        orders = [{'symbol': 'BTCUSDT', 'size_usd': 10_000, 'side': 'buy'}]
-        market_state = {'daily_volumes': {'BTCUSDT': 1_000_000_000}, 'prices': {'BTCUSDT': 50000}}
+        orders = [Order(symbol='BTCUSDT', size_usd=10_000, side='buy')]
+        market_state = make_market_state(
+            daily_volumes={'BTCUSDT': 1_000_000_000},
+            prices={'BTCUSDT': 50000}
+        )
 
-        result = cost_model.estimate_cost(orders, market_state, datetime.now())
+        result = cost_model.estimate_cost(orders, market_state)
 
-        assert result['total_cost_bps'] == 2.5
-        assert result['spread_cost_bps'] == 2.5
-        assert result['slippage_cost_bps'] == 0.0
-        assert result['impact_cost_bps'] == 0.0
+        assert result.total_cost_bps == 2.5
+        assert result.spread_cost_bps == 2.5
+        assert result.slippage_cost_bps == 0.0
+        assert result.impact_cost_bps == 0.0
 
     def test_transaction_cost_model_full_composition(self):
         """TransactionCostModel composes all components correctly."""
@@ -327,18 +345,18 @@ class TestTransactionCostModel:
             market_impact=LinearImpact(alpha=0.5),
         )
 
-        orders = [{'symbol': 'BTCUSDT', 'size_usd': 10_000, 'side': 'buy'}]
-        market_state = {
-            'daily_volumes': {'BTCUSDT': 1_000_000_000},
-            'prices': {'BTCUSDT': 50000},
-        }
+        orders = [Order(symbol='BTCUSDT', size_usd=10_000, side='buy')]
+        market_state = make_market_state(
+            daily_volumes={'BTCUSDT': 1_000_000_000},
+            prices={'BTCUSDT': 50000},
+        )
 
-        result = cost_model.estimate_cost(orders, market_state, datetime.now())
+        result = cost_model.estimate_cost(orders, market_state)
 
-        assert result['spread_cost_bps'] == 2.0
-        assert result['slippage_cost_bps'] == 0.5
-        assert result['impact_cost_bps'] > 0  # Will be computed by LinearImpact
-        assert result['total_cost_bps'] == result['spread_cost_bps'] + result['slippage_cost_bps'] + result['impact_cost_bps']
+        assert result.spread_cost_bps == 2.0
+        assert result.slippage_cost_bps == 0.5
+        assert result.impact_cost_bps > 0  # Will be computed by LinearImpact
+        assert result.total_cost_bps == result.spread_cost_bps + result.slippage_cost_bps + result.impact_cost_bps
 
     def test_transaction_cost_model_multiple_orders(self):
         """TransactionCostModel handles multiple orders."""
@@ -352,20 +370,19 @@ class TestTransactionCostModel:
         )
 
         orders = [
-            {'symbol': 'BTCUSDT', 'size_usd': 10_000, 'side': 'buy'},
-            {'symbol': 'ETHUSDT', 'size_usd': 5_000, 'side': 'sell'},
+            Order(symbol='BTCUSDT', size_usd=10_000, side='buy'),
+            Order(symbol='ETHUSDT', size_usd=5_000, side='sell'),
         ]
-        market_state = {
-            'daily_volumes': {'BTCUSDT': 1_000_000_000, 'ETHUSDT': 500_000_000},
-            'prices': {'BTCUSDT': 50000, 'ETHUSDT': 3000},
-        }
+        market_state = make_market_state(
+            daily_volumes={'BTCUSDT': 1_000_000_000, 'ETHUSDT': 500_000_000},
+            prices={'BTCUSDT': 50000, 'ETHUSDT': 3000},
+        )
 
-        result = cost_model.estimate_cost(orders, market_state, datetime.now())
+        result = cost_model.estimate_cost(orders, market_state)
 
         # Should have per-order costs
-        assert 'per_order_costs' in result
-        assert 'BTCUSDT' in result['per_order_costs']
-        assert 'ETHUSDT' in result['per_order_costs']
+        assert 'BTCUSDT' in result.per_order_costs
+        assert 'ETHUSDT' in result.per_order_costs
 
         # Total spread should be sum of both orders (2 bps each)
-        assert result['spread_cost_bps'] == 4.0
+        assert result.spread_cost_bps == 4.0
