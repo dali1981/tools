@@ -41,6 +41,13 @@ class IndicatorSpec:
             raise ValueError("Indicator must have at least one input field")
         if not self.output_fields:
             raise ValueError("Indicator must have at least one output field")
+        if len(self.output_fields) != 1:
+            raise ValueError(
+                f"Indicators must have exactly one output field. "
+                f"Got {len(self.output_fields)}: {self.output_fields}. "
+                f"Multi-output indicators (e.g., MACD) should be split into "
+                f"separate indicator classes (e.g., MACDLine, MACDSignal, MACDHistogram)."
+            )
 
 
 class Indicator(ABC):
@@ -67,6 +74,24 @@ class Indicator(ABC):
             IndicatorSpec describing this indicator's inputs, outputs, and parameters
         """
         pass
+
+    @property
+    def output_field(self) -> str:
+        """
+        Get the output field name for this indicator.
+
+        All indicators must have exactly one output field (validated in IndicatorSpec).
+        This property provides a clean API to access it without indexing.
+
+        Returns:
+            The name of the output column that will be added to the data
+
+        Example:
+            >>> rsi = RSI(period=14)
+            >>> rsi.output_field
+            'rsi_14'
+        """
+        return self.spec.output_fields[0]
 
     @abstractmethod
     def validate_params(self) -> List[str]:

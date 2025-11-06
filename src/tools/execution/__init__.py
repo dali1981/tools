@@ -65,6 +65,9 @@ except ImportError:
     StreamConsumer = None
     _STREAMING_AVAILABLE = False
 
+# Strategies
+from .strategies import FactorStrategy
+
 __all__ = [
     # Core types
     "OrderSide",
@@ -92,6 +95,8 @@ __all__ = [
     "CircuitBreakerState",
     # Streaming
     "StreamConsumer",
+    # Strategies
+    "FactorStrategy",
 ]
 
 __version__ = "0.1.0"

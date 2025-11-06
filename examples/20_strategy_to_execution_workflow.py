@@ -36,8 +36,6 @@ from tools.execution import (
     OrderSide,
 )
 from tools.indicators import RSI, IndicatorExecutor
-from tools.factors.ranking import rank_signals
-from tools.factors.portfolio.weights import equal_weight_long_short
 
 
 def load_recent_data(symbols: list[str], lookback_hours: int = 24) -> pl.DataFrame:
