@@ -11,6 +11,11 @@ A production-grade, multi-backend library for trading analytics with technical i
 - **Portfolio Backtesting**: Realistic backtesting with transaction costs and rebalancing
 - **Transaction Cost Models**: 9 calibrated cost models (spread, slippage, market impact)
 - **Live Execution Module**: Production-ready Binance testnet/live trading execution
+- **Comprehensive Logging & Metrics**: Structured logging, CSV summaries, SQLite persistence
+- **Commission Tracking**: Automatic commission calculation (simulated for testnet, real for live)
+- **Portfolio Snapshots**: Historical tracking of portfolio and position evolution
+- **Safety Guards**: Circuit breakers, risk monitoring with audit trail
+- **Performance Metrics**: API latency tracking and execution monitoring
 - **S3/MinIO Integration**: Load data directly from Delta Lake on S3-compatible storage
 - **Type-Safe**: Full type hints throughout the codebase (Pydantic for cost models)
 - **Explicit Error Handling**: No silent failures - all errors are explicit
