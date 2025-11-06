@@ -12,6 +12,7 @@ Strategy logic (when to buy/sell, position checks) should be in separate modules
 import logging
 from typing import Dict, List, Optional
 from datetime import datetime
+from decimal import Decimal
 
 try:
     from binance.client import Client
@@ -22,6 +23,7 @@ except ImportError:
 
 from .base import BaseExecutor
 from ..core.exceptions import OrderExecutionError, ExchangeAPIError
+from ..core.symbol_info import SymbolInfo, OrderValidator
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +88,9 @@ class BinanceExecutor(BaseExecutor):
         else:
             self.client = Client(api_key, api_secret)
 
+        # Symbol info cache to avoid repeated API calls
+        self._symbol_info_cache: Dict[str, SymbolInfo] = {}
+
         logger.info(
             f"Initialized BinanceExecutor ({'testnet' if testnet else 'live'})"
         )
@@ -102,6 +107,8 @@ class BinanceExecutor(BaseExecutor):
         """
         Submit a single order to Binance.
 
+        Automatically validates and rounds quantity/price to exchange precision.
+
         Args:
             symbol: Trading symbol (e.g., "BTCUSDT")
             side: "BUY" or "SELL"
@@ -115,8 +122,12 @@ class BinanceExecutor(BaseExecutor):
 
         Raises:
             OrderExecutionError: If order submission fails
+            ValueError: If quantity/price violates exchange constraints
         """
         try:
+            # Get symbol info for validation
+            symbol_info = self._get_or_cache_symbol_info(symbol)
+
             # Prepare order parameters
             order_params = {
                 "symbol": symbol,
@@ -133,8 +144,14 @@ class BinanceExecutor(BaseExecutor):
                 order_params["price"] = price
                 order_params["timeInForce"] = kwargs.get("timeInForce", "GTC")
 
+            # Validate and round order parameters
+            order_params = OrderValidator.preprocess_order(order_params, symbol_info)
+
             # Submit order
-            logger.info(f"Submitting {side} order: {symbol} qty={quantity}")
+            logger.info(
+                f"Submitting {side} order: {symbol} "
+                f"qty={order_params['quantity']} (rounded from {quantity})"
+            )
             response = self.client.create_order(**order_params)
 
             # Parse response
@@ -307,50 +324,91 @@ class BinanceExecutor(BaseExecutor):
             "side": "FLAT",
         })
 
-    def get_symbol_info(self, symbol: str) -> Dict:
+    def _get_or_cache_symbol_info(self, symbol: str) -> SymbolInfo:
         """
-        Get trading rules and symbol information.
-
-        Returns symbol filters, lot size, price precision, etc.
+        Get SymbolInfo from cache or fetch from exchange.
 
         Args:
             symbol: Trading symbol
 
         Returns:
-            Dict with symbol info
+            SymbolInfo object with exact exchange constraints
+        """
+        if symbol not in self._symbol_info_cache:
+            self._symbol_info_cache[symbol] = self._fetch_symbol_info(symbol)
+        return self._symbol_info_cache[symbol]
+
+    def _fetch_symbol_info(self, symbol: str) -> SymbolInfo:
+        """
+        Fetch symbol information from Binance and create SymbolInfo object.
+
+        Args:
+            symbol: Trading symbol
+
+        Returns:
+            SymbolInfo with parsed exchange filters
+
+        Raises:
+            ExchangeAPIError: If API call fails
         """
         try:
             info = self.client.get_symbol_info(symbol)
 
-            # Extract key filters
-            lot_size = None
-            price_filter = None
-            min_notional = None
+            # Extract filters
+            step_size = Decimal("0.00001")  # Default
+            min_qty = Decimal("0.00001")
+            max_qty = Decimal("9000")
+            tick_size = Decimal("0.01")
+            min_notional = Decimal("10.0")
 
             for filter_data in info.get("filters", []):
                 if filter_data["filterType"] == "LOT_SIZE":
-                    lot_size = {
-                        "min_qty": float(filter_data["minQty"]),
-                        "max_qty": float(filter_data["maxQty"]),
-                        "step_size": float(filter_data["stepSize"]),
-                    }
+                    step_size = Decimal(filter_data["stepSize"])
+                    min_qty = Decimal(filter_data["minQty"])
+                    max_qty = Decimal(filter_data["maxQty"])
                 elif filter_data["filterType"] == "PRICE_FILTER":
-                    price_filter = {
-                        "min_price": float(filter_data["minPrice"]),
-                        "max_price": float(filter_data["maxPrice"]),
-                        "tick_size": float(filter_data["tickSize"]),
-                    }
+                    tick_size = Decimal(filter_data["tickSize"])
                 elif filter_data["filterType"] == "MIN_NOTIONAL":
-                    min_notional = float(filter_data.get("minNotional", 0))
+                    min_notional = Decimal(filter_data.get("minNotional", "10.0"))
 
-            return {
-                "symbol": info["symbol"],
-                "status": info["status"],
-                "base_asset": info["baseAsset"],
-                "quote_asset": info["quoteAsset"],
-                "lot_size": lot_size,
-                "price_filter": price_filter,
-                "min_notional": min_notional,
-            }
+            # Calculate precision from step_size
+            step_str = str(step_size)
+            if '.' in step_str:
+                precision = len(step_str.split('.')[-1].rstrip('0'))
+            else:
+                precision = 0
+
+            return SymbolInfo(
+                symbol=info["symbol"],
+                base_asset=info["baseAsset"],
+                quote_asset=info["quoteAsset"],
+                step_size=step_size,
+                min_qty=min_qty,
+                max_qty=max_qty,
+                tick_size=tick_size,
+                min_notional=min_notional,
+                precision=precision,
+            )
+
         except BinanceAPIException as e:
             raise ExchangeAPIError(f"Failed to get symbol info: {e}") from e
+
+    def get_symbol_info(self, symbol: str) -> SymbolInfo:
+        """
+        Get trading rules and symbol information.
+
+        Returns SymbolInfo object with exact exchange constraints.
+        Results are cached to avoid repeated API calls.
+
+        Args:
+            symbol: Trading symbol
+
+        Returns:
+            SymbolInfo object
+
+        Example:
+            >>> info = executor.get_symbol_info("BTCUSDT")
+            >>> print(f"Step size: {info.step_size}")
+            >>> print(f"Precision: {info.precision}")
+        """
+        return self._get_or_cache_symbol_info(symbol)

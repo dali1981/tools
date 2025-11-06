@@ -46,6 +46,7 @@ from .core.exceptions import (
     StreamError,
     SafetyViolationError,
 )
+from .core.symbol_info import SymbolInfo, OrderValidator
 
 # Executors
 from .executors.base import BaseExecutor
@@ -84,6 +85,9 @@ __all__ = [
     "PositionError",
     "StreamError",
     "SafetyViolationError",
+    # Symbol info and validation
+    "SymbolInfo",
+    "OrderValidator",
     # Executors
     "BaseExecutor",
     "BinanceExecutor",
