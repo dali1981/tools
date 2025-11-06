@@ -64,6 +64,7 @@ class BinanceExecutor(BaseExecutor):
         api_key: str,
         api_secret: str,
         testnet: bool = True,
+        commission_rate: float = 0.001,
     ):
         """
         Initialize Binance executor.
@@ -72,6 +73,7 @@ class BinanceExecutor(BaseExecutor):
             api_key: Binance API key
             api_secret: Binance API secret
             testnet: Use testnet endpoint
+            commission_rate: Commission rate for testnet simulation (default 0.1%)
         """
         if Client is None:
             raise ImportError(
@@ -79,6 +81,7 @@ class BinanceExecutor(BaseExecutor):
             )
 
         self.testnet = testnet
+        self.commission_rate = commission_rate
 
         # Initialize Binance client
         if testnet:
@@ -92,8 +95,73 @@ class BinanceExecutor(BaseExecutor):
         self._symbol_info_cache: Dict[str, SymbolInfo] = {}
 
         logger.info(
-            f"Initialized BinanceExecutor ({'testnet' if testnet else 'live'})"
+            f"Initialized BinanceExecutor ({'testnet' if testnet else 'live'}, "
+            f"commission_rate={commission_rate:.2%})"
         )
+
+    def _parse_commission_from_fills(self, response: Dict) -> float:
+        """
+        Parse total commission from Binance order response fills.
+
+        Args:
+            response: Binance order response dict
+
+        Returns:
+            Total commission amount (in quote asset, e.g., USDT)
+
+        Note:
+            - Live API: Returns actual commission from fills array
+            - Testnet: Returns 0.0 (testnet doesn't simulate fees)
+        """
+        fills = response.get("fills", [])
+
+        if not fills:
+            return 0.0
+
+        total_commission = 0.0
+
+        for fill in fills:
+            commission = float(fill.get("commission", 0))
+            # Note: If commission is paid in a different asset (e.g., BNB),
+            # you may need to convert to quote asset using current prices.
+            # For now, we sum all commission values.
+            total_commission += commission
+
+        return total_commission
+
+    def _calculate_commission(self, response: Dict, order_value: float) -> float:
+        """
+        Calculate commission from order response.
+
+        Strategy:
+        - Testnet: Simulate using commission_rate (testnet doesn't return fees)
+        - Live: Parse actual commission from fills array
+
+        Args:
+            response: Binance order response dict
+            order_value: Total order value (quantity * price)
+
+        Returns:
+            Commission amount
+
+        Example:
+            >>> # Testnet with $1000 order and 0.1% rate
+            >>> commission = executor._calculate_commission(response, 1000.0)
+            >>> # Returns 1.0 (simulated)
+        """
+        if self.testnet:
+            # Testnet doesn't simulate fees, so calculate manually
+            commission = order_value * self.commission_rate
+            logger.debug(
+                f"Testnet commission (simulated): {commission:.2f} "
+                f"({self.commission_rate:.2%} of {order_value:.2f})"
+            )
+            return commission
+        else:
+            # Live: Parse actual commission from fills
+            commission = self._parse_commission_from_fills(response)
+            logger.debug(f"Live commission (from fills): {commission:.2f}")
+            return commission
 
     def submit_order(
         self,
@@ -147,12 +215,27 @@ class BinanceExecutor(BaseExecutor):
             # Validate and round order parameters
             order_params = OrderValidator.preprocess_order(order_params, symbol_info)
 
+            # Request FULL response type to get fills array
+            order_params["newOrderRespType"] = "FULL"
+
             # Submit order
             logger.info(
                 f"Submitting {side} order: {symbol} "
                 f"qty={order_params['quantity']} (rounded from {quantity})"
             )
             response = self.client.create_order(**order_params)
+
+            # Calculate order value for commission calculation
+            filled_qty = float(response.get("executedQty", 0))
+            # For market orders, use cummulativeQuoteQty; for limit orders, use price
+            if "cummulativeQuoteQty" in response:
+                order_value = float(response["cummulativeQuoteQty"])
+            else:
+                avg_price = float(response.get("price", 0))
+                order_value = filled_qty * avg_price
+
+            # Calculate commission
+            commission = self._calculate_commission(response, order_value)
 
             # Parse response
             result = {
@@ -162,8 +245,8 @@ class BinanceExecutor(BaseExecutor):
                 "quantity": float(response["origQty"]),
                 "price": float(response.get("price", 0)),
                 "status": response["status"],
-                "filled_quantity": float(response.get("executedQty", 0)),
-                "commission": 0.0,  # TODO: Parse from fills
+                "filled_quantity": filled_qty,
+                "commission": commission,
                 "timestamp": datetime.fromtimestamp(response["transactTime"] / 1000),
             }
 

@@ -88,8 +88,9 @@ class PortfolioManager:
         )
 
     def _init_database(self):
-        """Initialize SQLite database for trade history."""
+        """Initialize SQLite database for trade history and snapshots."""
         with sqlite3.connect(self.db_path) as conn:
+            # Trades table
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS trades (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,9 +105,41 @@ class PortfolioManager:
                     balance REAL NOT NULL
                 )
             """)
+
+            # Portfolio snapshots table
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    total_value REAL NOT NULL,
+                    cash_balance REAL NOT NULL,
+                    position_value REAL NOT NULL,
+                    realized_pnl REAL NOT NULL,
+                    unrealized_pnl REAL NOT NULL,
+                    returns REAL NOT NULL,
+                    total_trades INTEGER NOT NULL,
+                    total_commission REAL NOT NULL
+                )
+            """)
+
+            # Position snapshots table (detailed per-symbol positions)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS position_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    snapshot_id INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    quantity REAL NOT NULL,
+                    entry_price REAL NOT NULL,
+                    current_price REAL NOT NULL,
+                    value REAL NOT NULL,
+                    unrealized_pnl REAL NOT NULL,
+                    FOREIGN KEY (snapshot_id) REFERENCES portfolio_snapshots(id)
+                )
+            """)
+
             conn.commit()
 
-        logger.info(f"Initialized trade history database: {self.db_path}")
+        logger.info(f"Initialized portfolio database: {self.db_path}")
 
     def record_trade(
         self,
@@ -329,6 +362,138 @@ class PortfolioManager:
                 ORDER BY timestamp DESC
                 LIMIT {limit}
             """
+            df = pd.read_sql_query(query, conn)
+
+        if not df.empty:
+            df["timestamp"] = pd.to_datetime(df["timestamp"])
+
+        return df
+
+    def record_snapshot(self) -> int:
+        """
+        Record current portfolio state as a snapshot.
+
+        Saves both portfolio-level and position-level data to database.
+        Call this at regular intervals (e.g., end of each iteration) to track
+        portfolio evolution over time.
+
+        Returns:
+            Snapshot ID for reference
+
+        Example:
+            >>> portfolio.update_prices({"BTCUSDT": 68000, "ETHUSDT": 3500})
+            >>> snapshot_id = portfolio.record_snapshot()
+            >>> # Query later: portfolio.get_snapshot_history(limit=10)
+        """
+        timestamp = datetime.now().isoformat()
+        total_value = self.get_total_value()
+        position_value = sum(pos["value"] for pos in self.positions.values())
+        unrealized_pnl = sum(pos["unrealized_pnl"] for pos in self.positions.values())
+        returns = self.get_returns()
+
+        with sqlite3.connect(self.db_path) as conn:
+            # Insert portfolio snapshot
+            cursor = conn.execute("""
+                INSERT INTO portfolio_snapshots (
+                    timestamp, total_value, cash_balance, position_value,
+                    realized_pnl, unrealized_pnl, returns, total_trades, total_commission
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                timestamp, total_value, self.cash_balance, position_value,
+                self.realized_pnl, unrealized_pnl, returns, self.total_trades,
+                self.total_commission
+            ))
+
+            snapshot_id = cursor.lastrowid
+
+            # Insert position snapshots
+            for symbol, position in self.positions.items():
+                conn.execute("""
+                    INSERT INTO position_snapshots (
+                        snapshot_id, symbol, quantity, entry_price,
+                        current_price, value, unrealized_pnl
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    snapshot_id, symbol, position["quantity"], position["entry_price"],
+                    position["current_price"], position["value"], position["unrealized_pnl"]
+                ))
+
+            conn.commit()
+
+        logger.debug(
+            f"Recorded snapshot #{snapshot_id}: "
+            f"value=${total_value:,.2f}, returns={returns:.2%}"
+        )
+
+        return snapshot_id
+
+    def get_snapshot_history(self, limit: int = 100) -> pd.DataFrame:
+        """
+        Get portfolio snapshot history.
+
+        Args:
+            limit: Maximum number of snapshots to return
+
+        Returns:
+            DataFrame with snapshot history (newest first)
+
+        Example:
+            >>> history = portfolio.get_snapshot_history(limit=20)
+            >>> history[["timestamp", "total_value", "returns"]].head()
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            query = f"""
+                SELECT * FROM portfolio_snapshots
+                ORDER BY timestamp DESC
+                LIMIT {limit}
+            """
+            df = pd.read_sql_query(query, conn)
+
+        if not df.empty:
+            df["timestamp"] = pd.to_datetime(df["timestamp"])
+
+        return df
+
+    def get_position_snapshot_history(
+        self,
+        symbol: Optional[str] = None,
+        limit: int = 100
+    ) -> pd.DataFrame:
+        """
+        Get position snapshot history for all or specific symbol.
+
+        Args:
+            symbol: Trading symbol (if None, returns all symbols)
+            limit: Maximum number of snapshots to return
+
+        Returns:
+            DataFrame with position history (newest first)
+
+        Example:
+            >>> btc_history = portfolio.get_position_snapshot_history("BTCUSDT", limit=20)
+            >>> btc_history[["symbol", "quantity", "value", "unrealized_pnl"]].head()
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            if symbol:
+                query = f"""
+                    SELECT ps.*, psnap.timestamp
+                    FROM position_snapshots ps
+                    JOIN portfolio_snapshots psnap ON ps.snapshot_id = psnap.id
+                    WHERE ps.symbol = '{symbol}'
+                    ORDER BY psnap.timestamp DESC
+                    LIMIT {limit}
+                """
+            else:
+                query = f"""
+                    SELECT ps.*, psnap.timestamp
+                    FROM position_snapshots ps
+                    JOIN portfolio_snapshots psnap ON ps.snapshot_id = psnap.id
+                    ORDER BY psnap.timestamp DESC
+                    LIMIT {limit}
+                """
+
             df = pd.read_sql_query(query, conn)
 
         if not df.empty:
