@@ -9,9 +9,12 @@ Key components:
 - Portfolio: Multi-symbol position tracking and PnL
 - Safety: Circuit breakers and risk controls
 - Streaming: Real-time market data
+- Core: Order generation and trading session orchestration
 
 Example:
-    >>> from tools.execution import BinanceExecutor, PortfolioManager, SafetyGuard
+    >>> from tools.execution import BinanceExecutor, PortfolioManager, SafetyGuard, TradingSession
+    >>> from tools.strategies import FactorStrategy
+    >>> from tools.core.models import RiskConstraints
     >>>
     >>> # Initialize executor
     >>> executor = BinanceExecutor(
@@ -20,18 +23,14 @@ Example:
     ...     testnet=True
     ... )
     >>>
-    >>> # Submit orders
-    >>> orders = [
-    ...     {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001},
-    ...     {"symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01},
-    ... ]
-    >>> results = executor.submit_orders(orders)
-    >>>
-    >>> # Track portfolio
-    >>> portfolio = PortfolioManager(
-    ...     initial_balance=10000,
-    ...     symbols=["BTCUSDT", "ETHUSDT"]
+    >>> # Initialize trading session
+    >>> session = TradingSession(
+    ...     strategy=FactorStrategy(symbols=["BTCUSDT", "ETHUSDT"]),
+    ...     risk_constraints=RiskConstraints(max_leverage=1.0, allow_short=False),
     ... )
+    >>>
+    >>> # Run iteration
+    >>> metrics = session.run_iteration(executor, portfolio, guard, iteration=1)
 """
 
 # Core types and exceptions
@@ -47,6 +46,8 @@ from .core.exceptions import (
     SafetyViolationError,
 )
 from .core.symbol_info import SymbolInfo, OrderValidator
+from .core.order_generator import OrderGenerator
+from .core.trading_session import TradingSession
 
 # Executors
 from .executors.base import BaseExecutor
@@ -65,9 +66,6 @@ try:
 except ImportError:
     StreamConsumer = None
     _STREAMING_AVAILABLE = False
-
-# Strategies
-from .strategies import FactorStrategy
 
 __all__ = [
     # Core types
@@ -88,6 +86,9 @@ __all__ = [
     # Symbol info and validation
     "SymbolInfo",
     "OrderValidator",
+    # Order generation and session
+    "OrderGenerator",
+    "TradingSession",
     # Executors
     "BaseExecutor",
     "BinanceExecutor",
@@ -99,8 +100,6 @@ __all__ = [
     "CircuitBreakerState",
     # Streaming
     "StreamConsumer",
-    # Strategies
-    "FactorStrategy",
 ]
 
 __version__ = "0.1.0"

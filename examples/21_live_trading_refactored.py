@@ -1,0 +1,227 @@
+"""
+Live Trading Execution Loop (Refactored)
+
+Continuous live trading system using the new architecture:
+Strategy → Factors → Risk → Execution
+
+This demonstrates the clean separation of concerns:
+- tools.strategies: FactorStrategy generates signals
+- tools.factors.portfolio: PortfolioConstructor converts factors to weights
+- tools.risk: PositionSizer applies constraints
+- tools.execution: TradingSession orchestrates everything
+
+Prerequisites:
+1. Set environment variables:
+   export BINANCE_TESTNET_KEY="your_key"
+   export BINANCE_TESTNET_SECRET="your_secret"
+2. Fund testnet account: https://testnet.binance.vision/
+3. Press Ctrl+C to stop the trading loop gracefully
+"""
+
+import os
+import sys
+import time
+import csv
+from datetime import datetime
+
+from tools import setup_logging
+from tools.strategies import FactorStrategy
+from tools.core.models import RiskConstraints
+from tools.execution import (
+    BinanceExecutor,
+    PortfolioManager,
+    SafetyGuard,
+    TradingSession,
+)
+
+
+# ============================================================================
+# CONFIGURATION
+# ============================================================================
+
+SYMBOLS = ["BTCUSDT", "ETHUSDT"]
+INITIAL_CAPITAL = 1000.0
+REBALANCE_INTERVAL_SECONDS = 300  # 5 minutes
+RSI_PERIOD = 14
+
+
+# ============================================================================
+# CSV LOGGING
+# ============================================================================
+
+def init_iteration_csv():
+    """Initialize CSV file for iteration summary logging."""
+    csv_path = 'iteration_summary.csv'
+
+    if not os.path.exists(csv_path):
+        with open(csv_path, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                'timestamp', 'iteration', 'total_value', 'cash', 'pnl', 'returns',
+                'orders_generated', 'orders_executed', 'orders_failed',
+                'btc_factor', 'eth_factor', 'btc_weight', 'eth_weight',
+                'btc_price', 'eth_price'
+            ])
+
+    return csv_path
+
+
+def log_iteration_to_csv(csv_path, metrics):
+    """Log iteration metrics to CSV."""
+    with open(csv_path, 'a', newline='') as f:
+        writer = csv.writer(f)
+        row = metrics.to_csv_row()
+        writer.writerow([
+            row['timestamp'],
+            row['iteration'],
+            row['total_value'],
+            row['cash'],
+            row['pnl'],
+            row['returns'],
+            row['orders_generated'],
+            row['orders_executed'],
+            row['orders_failed'],
+            row.get('btc_factor', 0),
+            row.get('eth_factor', 0),
+            row.get('btc_weight', 0),
+            row.get('eth_weight', 0),
+            row.get('btc_price', 0),
+            row.get('eth_price', 0),
+        ])
+
+
+# ============================================================================
+# MAIN TRADING LOOP
+# ============================================================================
+
+def main():
+    """Main entry point for live trading loop."""
+    # Setup logging
+    logger = setup_logging(
+        log_file="live_trading.log",
+        error_log_file="live_trading_errors.log"
+    )
+
+    logger.info("="*70)
+    logger.info("LIVE TRADING EXECUTION LOOP (REFACTORED)")
+    logger.info("="*70)
+    logger.info(f"Symbols: {SYMBOLS}")
+    logger.info(f"Initial Capital: ${INITIAL_CAPITAL:,.2f}")
+    logger.info(f"Rebalance Interval: {REBALANCE_INTERVAL_SECONDS}s")
+    logger.info(f"Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
+
+    # Initialize CSV logging
+    csv_path = init_iteration_csv()
+    logger.info(f"Iteration summary CSV: {csv_path}")
+
+    # Get API credentials
+    api_key = os.getenv("BINANCE_TESTNET_KEY")
+    api_secret = os.getenv("BINANCE_TESTNET_SECRET")
+
+    if not api_key or not api_secret:
+        logger.error("❌ ERROR: API credentials not found!")
+        logger.error("Set environment variables:")
+        logger.error("  export BINANCE_TESTNET_KEY='your_key'")
+        logger.error("  export BINANCE_TESTNET_SECRET='your_secret'")
+        sys.exit(1)
+
+    # Initialize components
+    logger.info("Initializing trading components...")
+
+    executor = BinanceExecutor(
+        api_key=api_key,
+        api_secret=api_secret,
+        testnet=True
+    )
+
+    portfolio = PortfolioManager(
+        initial_balance=INITIAL_CAPITAL,
+        symbols=SYMBOLS
+    )
+
+    guard = SafetyGuard(
+        initial_balance=INITIAL_CAPITAL,
+        max_drawdown=0.20,
+        max_trades_per_hour=20,
+        drawdown_from_peak=False,  # From initial, not peak
+    )
+
+    strategy = FactorStrategy(
+        symbols=SYMBOLS,
+        rsi_period=RSI_PERIOD,
+    )
+
+    risk_constraints = RiskConstraints(
+        max_leverage=1.0,  # Spot trading: no leverage
+        allow_short=False,  # Spot trading: can't short
+        max_position_pct=0.95,
+        min_position_value=10.0,
+    )
+
+    session = TradingSession(
+        strategy=strategy,
+        risk_constraints=risk_constraints,
+        min_notional=10.0,
+    )
+
+    logger.info("✓ Components initialized:")
+    logger.info(f"  - BinanceExecutor (testnet)")
+    logger.info(f"  - PortfolioManager (${INITIAL_CAPITAL:,.2f})")
+    logger.info(f"  - SafetyGuard (20% drawdown, 20 trades/hr)")
+    logger.info(f"  - FactorStrategy (RSI {RSI_PERIOD})")
+    logger.info(f"  - RiskConstraints (max_leverage=1.0, no shorts)")
+    logger.info(f"  - TradingSession (orchestrator)")
+    logger.info("Press Ctrl+C to stop trading")
+
+    # Main trading loop
+    iteration = 0
+    try:
+        while True:
+            iteration += 1
+            logger.info("="*70)
+            logger.info(f"ITERATION #{iteration} - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+            logger.info("="*70)
+
+            try:
+                # Run complete iteration via session
+                metrics = session.run_iteration(
+                    executor=executor,
+                    portfolio=portfolio,
+                    guard=guard,
+                    iteration=iteration,
+                )
+
+                # Log summary
+                logger.info("Iteration summary:")
+                logger.info(f"  Portfolio value: ${metrics.portfolio_value:,.2f}")
+                logger.info(f"  Cash: ${metrics.cash_balance:,.2f}")
+                logger.info(f"  Returns: {metrics.returns:.2f}%")
+                logger.info(f"  Orders: {metrics.orders_executed}/{metrics.orders_generated}")
+
+                # Log to CSV
+                log_iteration_to_csv(csv_path, metrics)
+
+                # Record portfolio snapshot
+                portfolio.record_snapshot()
+
+            except Exception as e:
+                logger.error(f"Iteration failed: {e}")
+                logger.exception("Full traceback:")
+
+            logger.info(f"Sleeping {REBALANCE_INTERVAL_SECONDS}s until next rebalance...")
+            time.sleep(REBALANCE_INTERVAL_SECONDS)
+
+    except KeyboardInterrupt:
+        logger.info("\n" + "="*70)
+        logger.info("SHUTDOWN REQUESTED")
+        logger.info("="*70)
+        logger.info("Final statistics:")
+        logger.info(f"  Total iterations: {iteration}")
+        logger.info(f"  Final value: ${portfolio.get_total_value():,.2f}")
+        logger.info(f"  Total return: {portfolio.get_returns()*100:+.2f}%")
+        logger.info(f"  Total trades: {portfolio.total_trades}")
+        logger.info("Trading loop stopped gracefully")
+
+
+if __name__ == "__main__":
+    main()
