@@ -1,6 +1,6 @@
-do# Trading Tools Library
+# Trading Tools Library
 
-A production-grade, multi-backend library for trading analytics with technical indicators, data sampling tools, and multi-asset factor analysis.
+A production-grade, multi-backend library for trading analytics with technical indicators, data sampling tools, multi-asset factor analysis, and live execution on Binance.
 
 ## Features
 
@@ -10,6 +10,7 @@ A production-grade, multi-backend library for trading analytics with technical i
 - **Multi-Asset Factor Analysis**: Cross-sectional ranking and portfolio construction
 - **Portfolio Backtesting**: Realistic backtesting with transaction costs and rebalancing
 - **Transaction Cost Models**: 9 calibrated cost models (spread, slippage, market impact)
+- **Live Execution Module**: Production-ready Binance testnet/live trading execution
 - **S3/MinIO Integration**: Load data directly from Delta Lake on S3-compatible storage
 - **Type-Safe**: Full type hints throughout the codebase (Pydantic for cost models)
 - **Explicit Error Handling**: No silent failures - all errors are explicit
@@ -72,6 +73,43 @@ backtest = PortfolioBacktest(
 )
 results = backtest.run(prices, weights, volumes)
 print(f"Cost drag: {results['summary']['transaction_costs_pct']:.2f}%")
+```
+
+### Live Execution on Binance
+
+```python
+from tools.execution import BinanceExecutor, PortfolioManager, SafetyGuard
+
+# Connect to Binance testnet
+executor = BinanceExecutor(
+    api_key="your_testnet_key",
+    api_secret="your_testnet_secret",
+    testnet=True
+)
+
+# Check account balances and positions
+balances = executor.get_account_balance()
+positions = executor.get_positions()
+
+# Submit batch orders (vector of orders)
+orders = [
+    {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001},
+    {"symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01},
+]
+results = executor.submit_orders(orders)
+
+# Track portfolio locally
+portfolio = PortfolioManager(
+    initial_balance=10000,
+    symbols=["BTCUSDT", "ETHUSDT"]
+)
+
+# Add safety controls
+guard = SafetyGuard(
+    initial_balance=10000,
+    max_drawdown=0.20,
+    max_trades_per_hour=20
+)
 ```
 
 ## License
