@@ -67,6 +67,11 @@ except ImportError:
     StreamConsumer = None
     _STREAMING_AVAILABLE = False
 
+# Backward compatibility: Re-export old FactorStrategy for legacy scripts
+# New code should import from tools.strategies instead
+from .strategies import FactorStrategy as _LegacyFactorStrategy
+FactorStrategy = _LegacyFactorStrategy
+
 __all__ = [
     # Core types
     "OrderSide",
@@ -100,6 +105,8 @@ __all__ = [
     "CircuitBreakerState",
     # Streaming
     "StreamConsumer",
+    # Backward compatibility
+    "FactorStrategy",
 ]
 
 __version__ = "0.1.0"

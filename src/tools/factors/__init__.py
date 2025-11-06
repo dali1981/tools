@@ -11,7 +11,13 @@ This module provides tools for:
 from .core import DataLoader, DataLoaderSpec, WeightingScheme, RankOrder, RebalanceFrequency
 from .loaders import S3Loader
 from .transforms import PivotTransform, RankTransform
-from .portfolio import PortfolioWeights, PortfolioBacktest, PerformanceMetrics, PortfolioReturns
+from .portfolio import (
+    WeightsCalculator,
+    PortfolioConstructor,
+    PortfolioBacktest,
+    PerformanceMetrics,
+    PortfolioReturns,
+)
 from .pipeline import FactorPipeline
 from .utils import get_liquid_100_symbols
 from . import config
@@ -37,7 +43,8 @@ __all__ = [
     "PivotTransform",
     "RankTransform",
     # Portfolio
-    "PortfolioWeights",
+    "WeightsCalculator",
+    "PortfolioConstructor",
     "PortfolioBacktest",
     "PerformanceMetrics",
     "PortfolioReturns",
