@@ -6,6 +6,7 @@ This library provides comprehensive tools for trading analytics:
 - Data sampling and aggregation (tools.sampling)
 - Multi-asset factor analysis and portfolio backtesting (tools.factors)
 - Market microstructure analysis (tools.market_data)
+- Logging utilities (tools.utils.logging)
 
 All tools support multiple backends: pandas, polars, and pyarrow.
 """
@@ -17,5 +18,17 @@ from . import indicators
 from . import sampling
 from . import factors
 from . import market_data
+from . import utils
 
-__all__ = ["indicators", "sampling", "factors", "market_data"]
+# Import commonly used utilities
+from .utils.logging import setup_logging, get_logger
+
+__all__ = [
+    "indicators",
+    "sampling",
+    "factors",
+    "market_data",
+    "utils",
+    "setup_logging",
+    "get_logger",
+]

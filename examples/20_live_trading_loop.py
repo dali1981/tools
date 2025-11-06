@@ -28,11 +28,11 @@ import sys
 import time
 import logging
 from datetime import datetime
-from logging.handlers import RotatingFileHandler
 import polars as pl
 import pandas as pd
 import csv
 
+from tools import setup_logging
 from tools.execution import (
     BinanceExecutor,
     PortfolioManager,
@@ -50,55 +50,6 @@ INITIAL_CAPITAL = 1000.0
 REBALANCE_INTERVAL_SECONDS = 300  # 5 minutes (matches backtest)
 LOOKBACK_BARS = 100  # Number of 1h bars for RSI calculation
 RSI_PERIOD = 14  # RSI period for factor
-
-
-# ============================================================================
-# LOGGING CONFIGURATION
-# ============================================================================
-
-def setup_logging():
-    """Configure structured logging with file handlers and rotation."""
-    # Create logger
-    logger = logging.getLogger()
-    logger.setLevel(logging.DEBUG)
-
-    # Clear any existing handlers
-    logger.handlers = []
-
-    # Console handler (INFO level)
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setLevel(logging.INFO)
-    console_format = logging.Formatter(
-        '%(asctime)s - %(levelname)s - %(message)s',
-        datefmt='%H:%M:%S'
-    )
-    console_handler.setFormatter(console_format)
-    logger.addHandler(console_handler)
-
-    # File handler with rotation (DEBUG level)
-    file_handler = RotatingFileHandler(
-        'live_trading.log',
-        maxBytes=10*1024*1024,  # 10MB
-        backupCount=5
-    )
-    file_handler.setLevel(logging.DEBUG)
-    file_format = logging.Formatter(
-        '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-    file_handler.setFormatter(file_format)
-    logger.addHandler(file_handler)
-
-    # Error file handler (ERROR level only)
-    error_handler = RotatingFileHandler(
-        'live_trading_errors.log',
-        maxBytes=5*1024*1024,  # 5MB
-        backupCount=3
-    )
-    error_handler.setLevel(logging.ERROR)
-    error_handler.setFormatter(file_format)
-    logger.addHandler(error_handler)
-
-    return logger
 
 
 # ============================================================================
@@ -398,7 +349,10 @@ def run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_p
 def main():
     """Main entry point for live trading loop."""
     # Setup logging first
-    logger = setup_logging()
+    logger = setup_logging(
+        log_file="live_trading.log",
+        error_log_file="live_trading_errors.log"
+    )
 
     logger.info("="*70)
     logger.info("LIVE TRADING EXECUTION LOOP")

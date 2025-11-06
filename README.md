@@ -33,6 +33,32 @@ A production-grade, multi-backend library for trading analytics with technical i
 
 ## Quick Examples
 
+### Centralized Logging
+
+```python
+from tools import setup_logging
+
+# Use default configuration
+logger = setup_logging()
+logger.info("Trading started")
+
+# Customize configuration
+logger = setup_logging(
+    console_level=logging.INFO,
+    file_level=logging.DEBUG,
+    log_dir="logs",
+    log_file="my_strategy.log",
+    error_log_file="my_strategy_errors.log"
+)
+```
+
+**Features:**
+- Console output (INFO level by default)
+- Rotating file log (DEBUG level, 10MB max, 5 backups)
+- Separate error log (ERROR level, 5MB max, 3 backups)
+- Consistent formatting across all modules
+- No need to configure logging in each script
+
 ### Technical Indicators
 
 ```python
