@@ -26,9 +26,12 @@ Prerequisites:
 import os
 import sys
 import time
+import logging
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 import polars as pl
 import pandas as pd
+import csv
 
 from tools.execution import (
     BinanceExecutor,
@@ -47,6 +50,103 @@ INITIAL_CAPITAL = 1000.0
 REBALANCE_INTERVAL_SECONDS = 300  # 5 minutes (matches backtest)
 LOOKBACK_BARS = 100  # Number of 1h bars for RSI calculation
 RSI_PERIOD = 14  # RSI period for factor
+
+
+# ============================================================================
+# LOGGING CONFIGURATION
+# ============================================================================
+
+def setup_logging():
+    """Configure structured logging with file handlers and rotation."""
+    # Create logger
+    logger = logging.getLogger()
+    logger.setLevel(logging.DEBUG)
+
+    # Clear any existing handlers
+    logger.handlers = []
+
+    # Console handler (INFO level)
+    console_handler = logging.StreamHandler(sys.stdout)
+    console_handler.setLevel(logging.INFO)
+    console_format = logging.Formatter(
+        '%(asctime)s - %(levelname)s - %(message)s',
+        datefmt='%H:%M:%S'
+    )
+    console_handler.setFormatter(console_format)
+    logger.addHandler(console_handler)
+
+    # File handler with rotation (DEBUG level)
+    file_handler = RotatingFileHandler(
+        'live_trading.log',
+        maxBytes=10*1024*1024,  # 10MB
+        backupCount=5
+    )
+    file_handler.setLevel(logging.DEBUG)
+    file_format = logging.Formatter(
+        '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+    file_handler.setFormatter(file_format)
+    logger.addHandler(file_handler)
+
+    # Error file handler (ERROR level only)
+    error_handler = RotatingFileHandler(
+        'live_trading_errors.log',
+        maxBytes=5*1024*1024,  # 5MB
+        backupCount=3
+    )
+    error_handler.setLevel(logging.ERROR)
+    error_handler.setFormatter(file_format)
+    logger.addHandler(error_handler)
+
+    return logger
+
+
+# ============================================================================
+# CSV LOGGING FOR ITERATION SUMMARY
+# ============================================================================
+
+def init_iteration_csv():
+    """Initialize CSV file for iteration summary logging."""
+    csv_path = 'iteration_summary.csv'
+
+    # Check if file exists
+    file_exists = os.path.exists(csv_path)
+
+    if not file_exists:
+        # Create with headers
+        with open(csv_path, 'w', newline='') as f:
+            writer = csv.writer(f)
+            writer.writerow([
+                'timestamp', 'iteration', 'total_value', 'cash', 'pnl', 'returns',
+                'orders_generated', 'orders_executed', 'orders_failed',
+                'btc_factor', 'eth_factor', 'btc_weight', 'eth_weight',
+                'btc_price', 'eth_price'
+            ])
+
+    return csv_path
+
+
+def log_iteration_to_csv(csv_path, iteration_data):
+    """Append iteration summary to CSV file."""
+    with open(csv_path, 'a', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            iteration_data['timestamp'],
+            iteration_data['iteration'],
+            iteration_data['total_value'],
+            iteration_data['cash'],
+            iteration_data['pnl'],
+            iteration_data['returns'],
+            iteration_data['orders_generated'],
+            iteration_data['orders_executed'],
+            iteration_data['orders_failed'],
+            iteration_data.get('btc_factor', 0),
+            iteration_data.get('eth_factor', 0),
+            iteration_data.get('btc_weight', 0),
+            iteration_data.get('eth_weight', 0),
+            iteration_data.get('btc_price', 0),
+            iteration_data.get('eth_price', 0),
+        ])
 
 
 # ============================================================================
@@ -90,51 +190,96 @@ def generate_orders(strategy_positions, target_weights, current_prices, portfoli
 # MAIN TRADING LOOP
 # ============================================================================
 
-def run_iteration(executor, portfolio, guard, strategy, iteration):
+def run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_path):
     """Execute one trading iteration."""
-    print(f"\n{'='*70}")
-    print(f"ITERATION #{iteration} - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"{'='*70}\n")
+    logger.info("="*70)
+    logger.info(f"ITERATION #{iteration} - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    logger.info("="*70)
+
+    # Initialize iteration data for CSV logging
+    iteration_data = {
+        'timestamp': datetime.now().isoformat(),
+        'iteration': iteration,
+        'orders_generated': 0,
+        'orders_executed': 0,
+        'orders_failed': 0,
+    }
 
     try:
         # Step 1: Fetch market data via strategy
-        print("1. Fetching market data...")
+        logger.info("1. Fetching market data...")
         df = strategy.fetch_data(executor, LOOKBACK_BARS)
-        print(f"   ✓ Fetched {len(df)} bars for {len(SYMBOLS)} symbols")
+        logger.info(f"   ✓ Fetched {len(df)} bars for {len(SYMBOLS)} symbols")
+        logger.debug(f"   Data shape: {df.shape}")
 
         # Step 2: Compute factor values
-        print("\n2. Computing factor values...")
+        logger.info("2. Computing factor values...")
         factors = strategy.compute_factor(df)
+
+        # Store factor values for CSV
+        factor_dict = {}
         for row in factors.iter_rows(named=True):
             factor_str = f"{row['factor_value']:.2f}" if row['factor_value'] != 0.0 else "N/A"
-            print(f"   {row['symbol']}: Factor={factor_str}")
+            logger.info(f"   {row['symbol']}: Factor={factor_str}")
+            logger.debug(f"   {row['symbol']}: Factor value={row['factor_value']}")
+
+            # Store in dict for CSV (using lowercase symbol keys)
+            key = row['symbol'].lower().replace('usdt', '')
+            factor_dict[f'{key}_factor'] = row['factor_value']
+
+        iteration_data.update(factor_dict)
 
         # Step 3: Generate target weights via ranking
-        print("\n3. Ranking and generating weights...")
+        logger.info("3. Ranking and generating weights...")
         target_weights = strategy.rank_and_weight(factors)
+
+        # Store weights for CSV
+        weight_dict = {}
         if target_weights:
             for symbol, weight in target_weights.items():
                 position_type = "LONG" if weight > 0 else "SHORT"
-                print(f"   {symbol}: {weight:+.2%} ({position_type})")
+                logger.info(f"   {symbol}: {weight:+.2%} ({position_type})")
+                logger.debug(f"   {symbol}: Weight={weight}")
+
+                # Store in dict for CSV
+                key = symbol.lower().replace('usdt', '')
+                weight_dict[f'{key}_weight'] = weight
         else:
-            print("   No positions generated")
+            logger.info("   No positions generated")
+
+        iteration_data.update(weight_dict)
 
         # Step 4: Get current prices and update portfolio
-        print("\n4. Fetching current prices...")
+        logger.info("4. Fetching current prices...")
         current_prices = {}
+        price_dict = {}
         for symbol in SYMBOLS:
             ticker = executor.client.get_symbol_ticker(symbol=symbol)
             current_prices[symbol] = float(ticker["price"])
-            print(f"   {symbol}: ${current_prices[symbol]:,.2f}")
+            logger.info(f"   {symbol}: ${current_prices[symbol]:,.2f}")
+
+            # Store in dict for CSV
+            key = symbol.lower().replace('usdt', '')
+            price_dict[f'{key}_price'] = current_prices[symbol]
+
+        iteration_data.update(price_dict)
 
         portfolio.update_prices(current_prices)
         portfolio_value = portfolio.get_total_value()
-        print(f"\n   Strategy Value: ${portfolio_value:,.2f}")
-        print(f"   Cash: ${portfolio.cash_balance:,.2f}")
-        print(f"   P&L: {portfolio.get_returns()*100:+.2f}%")
+        logger.info(f"   Strategy Value: ${portfolio_value:,.2f}")
+        logger.info(f"   Cash: ${portfolio.cash_balance:,.2f}")
+        logger.info(f"   P&L: {portfolio.get_returns()*100:+.2f}%")
+
+        # Store portfolio metrics for CSV
+        iteration_data.update({
+            'total_value': portfolio_value,
+            'cash': portfolio.cash_balance,
+            'pnl': portfolio.realized_pnl,
+            'returns': portfolio.get_returns(),
+        })
 
         # Step 5: Generate orders
-        print("\n5. Generating orders...")
+        logger.info("5. Generating orders...")
         orders = generate_orders(
             portfolio.positions,
             target_weights,
@@ -142,39 +287,55 @@ def run_iteration(executor, portfolio, guard, strategy, iteration):
             portfolio_value
         )
 
+        iteration_data['orders_generated'] = len(orders)
+
         if not orders:
-            print("   No rebalancing needed")
+            logger.info("   No rebalancing needed")
+            # Record snapshot even if no orders
+            portfolio.record_snapshot()
+            # Log to CSV
+            log_iteration_to_csv(csv_path, iteration_data)
             return True
 
         for order in orders:
             value = order["quantity"] * current_prices[order["symbol"]]
-            print(f"   {order['side']:4} {order['quantity']:.5f} {order['symbol']} (${value:.2f})")
+            logger.info(f"   {order['side']:4} {order['quantity']:.5f} {order['symbol']} (${value:.2f})")
+            logger.debug(f"   Order details: {order}")
 
         # Step 6: Check safety
-        print("\n6. Safety checks...")
+        logger.info("6. Safety checks...")
         guard.current_balance = portfolio_value
 
         if orders:
             can_trade, reason = guard.can_trade(orders[0]["symbol"])
             if not can_trade:
-                print(f"   ✗ Circuit breaker: {reason}")
+                logger.warning(f"   ✗ Circuit breaker: {reason}")
+                # Log to CSV with failure
+                log_iteration_to_csv(csv_path, iteration_data)
                 return False
 
-        print("   ✓ All checks passed")
+        logger.info("   ✓ All checks passed")
 
         # Step 7: Submit orders (with confirmation in first iteration only)
-        print("\n7. Submitting orders...")
+        logger.info("7. Submitting orders...")
         if iteration == 1:
             response = input(f"\nSubmit {len(orders)} orders? (yes/no): ").strip().lower()
             if response != "yes":
-                print("   Skipped - will auto-submit in future iterations")
+                logger.info("   Skipped - will auto-submit in future iterations")
+                log_iteration_to_csv(csv_path, iteration_data)
                 return True
 
         results = executor.submit_orders(orders)
 
+        # Count successes and failures
+        executed = 0
+        failed = 0
+
         for result in results:
             if result.get("status") == "FILLED":
-                print(f"   ✓ {result['symbol']} {result['side']}: {result['filled_quantity']:.5f}")
+                logger.info(f"   ✓ {result['symbol']} {result['side']}: {result['filled_quantity']:.5f}")
+                logger.debug(f"   Commission: {result.get('commission', 0)}")
+                executed += 1
 
                 portfolio.record_trade(
                     symbol=result["symbol"],
@@ -190,45 +351,60 @@ def run_iteration(executor, portfolio, guard, strategy, iteration):
                     new_balance=portfolio_value,
                 )
             else:
-                print(f"   ✗ {result['symbol']}: {result.get('error', 'FAILED')}")
+                logger.error(f"   ✗ {result['symbol']}: {result.get('error', 'FAILED')}")
+                failed += 1
+
+        iteration_data['orders_executed'] = executed
+        iteration_data['orders_failed'] = failed
+
+        # Record portfolio snapshot
+        snapshot_id = portfolio.record_snapshot()
+        logger.debug(f"   Recorded portfolio snapshot #{snapshot_id}")
+
+        # Log iteration summary to CSV
+        log_iteration_to_csv(csv_path, iteration_data)
 
         return True
 
     except Exception as e:
-        print(f"\n   ✗ Iteration failed: {e}")
-        import traceback
-        traceback.print_exc()
+        logger.error(f"   ✗ Iteration failed: {e}")
+        logger.exception("Full traceback:")
+        # Log failed iteration to CSV
+        log_iteration_to_csv(csv_path, iteration_data)
         return False
 
 
 def main():
     """Main entry point for live trading loop."""
-    print("="*70)
-    print("LIVE TRADING EXECUTION LOOP")
-    print("="*70)
-    print()
-    print(f"Symbols: {SYMBOLS}")
-    print(f"Initial Capital: ${INITIAL_CAPITAL:,.2f}")
-    print(f"Rebalance Interval: {REBALANCE_INTERVAL_SECONDS}s ({REBALANCE_INTERVAL_SECONDS/60:.1f} min)")
-    print(f"Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
-    print()
+    # Setup logging first
+    logger = setup_logging()
+
+    logger.info("="*70)
+    logger.info("LIVE TRADING EXECUTION LOOP")
+    logger.info("="*70)
+    logger.info(f"Symbols: {SYMBOLS}")
+    logger.info(f"Initial Capital: ${INITIAL_CAPITAL:,.2f}")
+    logger.info(f"Rebalance Interval: {REBALANCE_INTERVAL_SECONDS}s ({REBALANCE_INTERVAL_SECONDS/60:.1f} min)")
+    logger.info(f"Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
+
+    # Initialize CSV logging
+    csv_path = init_iteration_csv()
+    logger.info(f"Iteration summary CSV: {csv_path}")
 
     # Get API credentials
     api_key = os.getenv("BINANCE_TESTNET_KEY")
     api_secret = os.getenv("BINANCE_TESTNET_SECRET")
 
     if not api_key or not api_secret:
-        print("❌ ERROR: API credentials not found!")
-        print()
-        print("Set environment variables:")
-        print("  export BINANCE_TESTNET_KEY='your_key'")
-        print("  export BINANCE_TESTNET_SECRET='your_secret'")
-        print()
-        print("Get testnet keys: https://testnet.binance.vision/")
+        logger.error("❌ ERROR: API credentials not found!")
+        logger.error("Set environment variables:")
+        logger.error("  export BINANCE_TESTNET_KEY='your_key'")
+        logger.error("  export BINANCE_TESTNET_SECRET='your_secret'")
+        logger.error("Get testnet keys: https://testnet.binance.vision/")
         sys.exit(1)
 
     # Initialize components
-    print("Initializing trading components...")
+    logger.info("Initializing trading components...")
     executor = BinanceExecutor(api_key=api_key, api_secret=api_secret, testnet=True)
     portfolio = PortfolioManager(initial_balance=INITIAL_CAPITAL, symbols=SYMBOLS)
     guard = SafetyGuard(
@@ -237,37 +413,33 @@ def main():
         max_trades_per_hour=20
     )
     strategy = FactorStrategy(symbols=SYMBOLS, rsi_period=RSI_PERIOD)
-    print("✓ Executor, Portfolio, SafetyGuard, FactorStrategy initialized")
-    print(f"  Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
-    print()
-    print("Press Ctrl+C to stop trading")
-    print()
+    logger.info("✓ Executor, Portfolio, SafetyGuard, FactorStrategy initialized")
+    logger.info(f"  Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
+    logger.info("Press Ctrl+C to stop trading")
 
     # Main trading loop
     iteration = 0
     try:
         while True:
             iteration += 1
-            success = run_iteration(executor, portfolio, guard, strategy, iteration)
+            success = run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_path)
 
             if not success:
-                print("\n⚠️  Iteration failed, waiting for next cycle...")
+                logger.warning("⚠️  Iteration failed, waiting for next cycle...")
 
-            print(f"\nSleeping {REBALANCE_INTERVAL_SECONDS}s until next rebalance...")
+            logger.info(f"Sleeping {REBALANCE_INTERVAL_SECONDS}s until next rebalance...")
             time.sleep(REBALANCE_INTERVAL_SECONDS)
 
     except KeyboardInterrupt:
-        print("\n\n" + "="*70)
-        print("SHUTDOWN REQUESTED")
-        print("="*70)
-        print()
-        print("Final statistics:")
-        print(f"  Total iterations: {iteration}")
-        print(f"  Final value: ${portfolio.get_total_value():,.2f}")
-        print(f"  Total return: {portfolio.get_returns()*100:+.2f}%")
-        print(f"  Total trades: {portfolio.total_trades}")
-        print()
-        print("Trading loop stopped gracefully")
+        logger.info("\n" + "="*70)
+        logger.info("SHUTDOWN REQUESTED")
+        logger.info("="*70)
+        logger.info("Final statistics:")
+        logger.info(f"  Total iterations: {iteration}")
+        logger.info(f"  Final value: ${portfolio.get_total_value():,.2f}")
+        logger.info(f"  Total return: {portfolio.get_returns()*100:+.2f}%")
+        logger.info(f"  Total trades: {portfolio.total_trades}")
+        logger.info("Trading loop stopped gracefully")
 
 
 if __name__ == "__main__":
