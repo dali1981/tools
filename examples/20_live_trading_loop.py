@@ -236,8 +236,17 @@ def run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_p
         # Store weights for CSV
         weight_dict = {}
         if target_weights:
+            # Calculate gross leverage for display
+            gross_leverage = sum(abs(w) for w in target_weights.values())
+            logger.info(f"   Gross leverage: {gross_leverage:.2f}")
+
             for symbol, weight in target_weights.items():
-                position_type = "LONG" if weight > 0 else "SHORT"
+                if weight > 0:
+                    position_type = "LONG"
+                elif weight < 0:
+                    position_type = "SHORT"
+                else:
+                    position_type = "FLAT"
                 logger.info(f"   {symbol}: {weight:+.2%} ({position_type})")
                 logger.debug(f"   {symbol}: Weight={weight}")
 
@@ -424,9 +433,15 @@ def main():
         max_drawdown=0.20,
         max_trades_per_hour=20
     )
-    strategy = FactorStrategy(symbols=SYMBOLS, rsi_period=RSI_PERIOD)
+    strategy = FactorStrategy(
+        symbols=SYMBOLS,
+        rsi_period=RSI_PERIOD,
+        max_leverage=1.0,  # Spot trading: no leverage
+        allow_short=False,  # Spot trading: can't short
+    )
     logger.info("✓ Executor, Portfolio, SafetyGuard, FactorStrategy initialized")
     logger.info(f"  Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
+    logger.info(f"  Constraints: max_leverage=1.0, allow_short=False (spot trading)")
     logger.info("Press Ctrl+C to stop trading")
 
     # Main trading loop

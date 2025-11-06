@@ -142,7 +142,36 @@ The SafetyGuard supports two drawdown calculation modes:
 - **More conservative** - triggers on intraday volatility
 
 The circuit breaker state persists across restarts via SQLite database.
+
+### Factor Strategy with Leverage Constraints
+
+```python
+from tools.execution import FactorStrategy
+
+# Spot trading (no leverage, no shorting)
+strategy = FactorStrategy(
+    symbols=["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+    rsi_period=14,
+    max_leverage=1.0,    # Constrain sum(|weights|) <= 1.0
+    allow_short=False,   # Filter out short positions
+)
+
+# Futures/margin trading (with leverage and shorting)
+strategy_futures = FactorStrategy(
+    symbols=["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+    rsi_period=14,
+    max_leverage=2.0,    # Allow 2x leverage
+    allow_short=True,    # Allow short positions
+)
 ```
+
+**Leverage Constraint Behavior:**
+
+| Configuration | Original Weights | After Constraints | Notes |
+|--------------|------------------|-------------------|-------|
+| `max_leverage=1.0`<br>`allow_short=False` | BTC: +0.5<br>ETH: -0.5 | BTC: +0.5<br>ETH: 0.0 | Shorts filtered, total = 0.5 |
+| `max_leverage=1.0`<br>`allow_short=True` | BTC: +0.5<br>ETH: -0.5 | BTC: +0.5<br>ETH: -0.5 | Total = 1.0 (no scaling) |
+| `max_leverage=0.8`<br>`allow_short=True` | BTC: +0.5<br>ETH: -0.5 | BTC: +0.4<br>ETH: -0.4 | Scaled by 0.8/1.0 = 0.8 |
 
 ## License
 

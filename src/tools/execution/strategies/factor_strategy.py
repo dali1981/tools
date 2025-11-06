@@ -37,16 +37,30 @@ class FactorStrategy:
         >>> # weights = {"BTCUSDT": 0.5, "ETHUSDT": -0.5}
     """
 
-    def __init__(self, symbols: list[str], rsi_period: int = 14):
+    def __init__(
+        self,
+        symbols: list[str],
+        rsi_period: int = 14,
+        max_leverage: float = 1.0,
+        allow_short: bool = False,
+    ):
         """
         Initialize factor strategy.
 
         Args:
             symbols: List of trading symbols
             rsi_period: RSI lookback period (default 14)
+            max_leverage: Maximum gross leverage (sum of absolute weights).
+                         Default 1.0 for spot trading (no leverage).
+                         Set > 1.0 for futures/margin trading.
+            allow_short: Allow short positions (negative weights).
+                        Default False for spot trading (can't short).
+                        Set True for futures/margin trading.
         """
         self.symbols = symbols
         self.rsi_period = rsi_period
+        self.max_leverage = max_leverage
+        self.allow_short = allow_short
 
         # Create indicator: ScalarMultiply(RSI(14), -1.0)
         self.indicator = ScalarMultiply(
@@ -137,13 +151,21 @@ class FactorStrategy:
         - Rank symbols by factor value (higher = better)
         - Top 50% → Equal-weight long positions (total 50% of portfolio)
         - Bottom 50% → Equal-weight short positions (total -50% of portfolio)
+        - Apply leverage and shorting constraints based on configuration
 
         Args:
             factors: DataFrame with columns: symbol, factor_value
 
         Returns:
             Dict mapping symbol to target weight
+
+        Note:
+            - If allow_short=False: Shorts are filtered out, longs are renormalized
+            - If sum(|weights|) > max_leverage: All weights are scaled down
         """
+        import logging
+        logger = logging.getLogger(__name__)
+
         # Sort by factor value (descending)
         ranked = factors.sort("factor_value", descending=True)
 
@@ -159,11 +181,32 @@ class FactorStrategy:
             for symbol in long_symbols:
                 weights[symbol] = long_weight
 
-        # Bottom half: short positions
+        # Bottom half: short positions (if allowed)
         short_symbols = ranked[n_long:]["symbol"].to_list()
-        if short_symbols:
+        if short_symbols and self.allow_short:
             short_weight = -0.5 / len(short_symbols)
             for symbol in short_symbols:
                 weights[symbol] = short_weight
+        elif short_symbols and not self.allow_short:
+            # Filter out shorts, set to 0
+            for symbol in short_symbols:
+                weights[symbol] = 0.0
+            logger.debug(f"Filtered out {len(short_symbols)} short positions (allow_short=False)")
+
+        # Calculate gross leverage (sum of absolute weights)
+        gross_leverage = sum(abs(w) for w in weights.values())
+
+        # Normalize weights if exceeding max leverage
+        if gross_leverage > self.max_leverage:
+            scale_factor = self.max_leverage / gross_leverage
+            original_weights = weights.copy()
+            weights = {sym: w * scale_factor for sym, w in weights.items()}
+            logger.info(
+                f"Scaled weights: gross_leverage {gross_leverage:.2f} > "
+                f"max_leverage {self.max_leverage:.2f}, "
+                f"scale_factor={scale_factor:.4f}"
+            )
+            logger.debug(f"Original weights: {original_weights}")
+            logger.debug(f"Scaled weights: {weights}")
 
         return weights
