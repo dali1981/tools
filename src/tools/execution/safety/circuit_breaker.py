@@ -9,6 +9,8 @@ import logging
 from typing import Dict, List, Optional
 from datetime import datetime, timedelta
 from enum import Enum
+import sqlite3
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,7 @@ class SafetyGuard:
         max_consecutive_losses: int = 5,
         max_position_pct: float = 0.95,
         enable_circuit_breaker: bool = True,
+        db_path: str = "safety_metrics.db",
     ):
         """
         Initialize safety guard.
@@ -66,6 +69,7 @@ class SafetyGuard:
             max_consecutive_losses: Stop after this many consecutive losses
             max_position_pct: Maximum % of balance in positions
             enable_circuit_breaker: Enable automatic circuit breaker
+            db_path: Path to SQLite database for metrics persistence
         """
         self.max_drawdown = max_drawdown
         self.max_trades_per_hour = max_trades_per_hour
@@ -89,10 +93,48 @@ class SafetyGuard:
         # Violation tracking
         self.violations: List[Dict] = []
 
+        # Database persistence
+        self.db_path = Path(db_path)
+        self._init_database()
+
         logger.info(
             f"Initialized SafetyGuard (max_dd={max_drawdown*100}%, "
-            f"max_trades_hour={max_trades_per_hour})"
+            f"max_trades_hour={max_trades_per_hour}, db={db_path})"
         )
+
+    def _init_database(self):
+        """Initialize SQLite database for safety metrics persistence."""
+        with sqlite3.connect(self.db_path) as conn:
+            # Circuit breaker violations table
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS violations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    balance REAL NOT NULL,
+                    drawdown REAL NOT NULL,
+                    consecutive_losses INTEGER NOT NULL,
+                    state TEXT NOT NULL
+                )
+            """)
+
+            # Safety trades table (persistent trade history)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS safety_trades (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    pnl REAL NOT NULL,
+                    balance REAL NOT NULL,
+                    consecutive_losses INTEGER NOT NULL,
+                    drawdown REAL NOT NULL,
+                    peak_balance REAL NOT NULL
+                )
+            """)
+
+            conn.commit()
+
+        logger.info(f"Initialized safety metrics database: {self.db_path}")
 
     def can_trade(self, symbol: str) -> tuple[bool, str]:
         """
@@ -165,6 +207,8 @@ class SafetyGuard:
         """
         Record a trade and update safety metrics.
 
+        Persists trade data to database for historical analysis.
+
         Args:
             symbol: Trading symbol
             pnl: Trade PnL (can be negative)
@@ -186,7 +230,10 @@ class SafetyGuard:
             self.symbol_trade_counts[symbol] = []
         self.symbol_trade_counts[symbol].append(datetime.now())
 
-        # Log trade
+        # Calculate drawdown
+        drawdown = self.get_drawdown()
+
+        # Log trade to in-memory history
         trade_record = {
             "timestamp": datetime.now().isoformat(),
             "symbol": symbol,
@@ -197,10 +244,30 @@ class SafetyGuard:
         }
         self.trade_history.append(trade_record)
 
+        # Persist trade to database
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                INSERT INTO safety_trades (
+                    timestamp, symbol, pnl, balance, consecutive_losses,
+                    drawdown, peak_balance
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                datetime.now().isoformat(),
+                symbol,
+                pnl,
+                new_balance,
+                self.consecutive_losses,
+                drawdown,
+                self.peak_balance
+            ))
+            conn.commit()
+
         logger.info(
             f"Recorded trade: {symbol} PnL=${pnl:.2f} "
             f"Balance=${new_balance:.2f} "
-            f"ConsecLosses={self.consecutive_losses}"
+            f"ConsecLosses={self.consecutive_losses} "
+            f"Drawdown={drawdown:.2%}"
         )
 
     def get_drawdown(self) -> float:
@@ -230,25 +297,48 @@ class SafetyGuard:
         return True, "OK"
 
     def _trigger_circuit_breaker(self, reason: str):
-        """Trigger circuit breaker and halt trading."""
+        """
+        Trigger circuit breaker and halt trading.
+
+        Persists violation to database for audit trail.
+        """
         if not self.enable_circuit_breaker:
             logger.warning(f"Circuit breaker disabled, would trigger: {reason}")
             return
 
         self.state = CircuitBreakerState.OPEN
+        drawdown = self.get_drawdown()
 
         violation = {
             "timestamp": datetime.now().isoformat(),
             "reason": reason,
             "balance": self.current_balance,
-            "drawdown": self.get_drawdown(),
+            "drawdown": drawdown,
             "consecutive_losses": self.consecutive_losses,
         }
         self.violations.append(violation)
 
+        # Persist violation to database
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                INSERT INTO violations (
+                    timestamp, reason, balance, drawdown,
+                    consecutive_losses, state
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                datetime.now().isoformat(),
+                reason,
+                self.current_balance,
+                drawdown,
+                self.consecutive_losses,
+                self.state.value
+            ))
+            conn.commit()
+
         logger.critical(f"🚨 CIRCUIT BREAKER TRIGGERED: {reason}")
         logger.critical(f"   Balance: ${self.current_balance:.2f}")
-        logger.critical(f"   Drawdown: {self.get_drawdown()*100:.1f}%")
+        logger.critical(f"   Drawdown: {drawdown*100:.1f}%")
         logger.critical(f"   Consecutive losses: {self.consecutive_losses}")
 
     def manual_stop(self, reason: str = "Manual stop"):

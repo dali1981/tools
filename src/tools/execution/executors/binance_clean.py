@@ -13,6 +13,9 @@ import logging
 from typing import Dict, List, Optional
 from datetime import datetime
 from decimal import Decimal
+import time
+import sqlite3
+from pathlib import Path
 
 try:
     from binance.client import Client
@@ -65,6 +68,8 @@ class BinanceExecutor(BaseExecutor):
         api_secret: str,
         testnet: bool = True,
         commission_rate: float = 0.001,
+        metrics_db_path: str = "execution_metrics.db",
+        track_metrics: bool = True,
     ):
         """
         Initialize Binance executor.
@@ -74,6 +79,8 @@ class BinanceExecutor(BaseExecutor):
             api_secret: Binance API secret
             testnet: Use testnet endpoint
             commission_rate: Commission rate for testnet simulation (default 0.1%)
+            metrics_db_path: Path to metrics database
+            track_metrics: Enable performance metrics tracking
         """
         if Client is None:
             raise ImportError(
@@ -82,6 +89,7 @@ class BinanceExecutor(BaseExecutor):
 
         self.testnet = testnet
         self.commission_rate = commission_rate
+        self.track_metrics = track_metrics
 
         # Initialize Binance client
         if testnet:
@@ -94,10 +102,53 @@ class BinanceExecutor(BaseExecutor):
         # Symbol info cache to avoid repeated API calls
         self._symbol_info_cache: Dict[str, SymbolInfo] = {}
 
+        # Metrics tracking
+        if self.track_metrics:
+            self.metrics_db_path = Path(metrics_db_path)
+            self._init_metrics_database()
+
         logger.info(
             f"Initialized BinanceExecutor ({'testnet' if testnet else 'live'}, "
-            f"commission_rate={commission_rate:.2%})"
+            f"commission_rate={commission_rate:.2%}, metrics={'on' if track_metrics else 'off'})"
         )
+
+    def _init_metrics_database(self):
+        """Initialize database for execution metrics."""
+        with sqlite3.connect(self.metrics_db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS api_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    method TEXT NOT NULL,
+                    symbol TEXT,
+                    latency_ms REAL NOT NULL,
+                    success BOOLEAN NOT NULL,
+                    error TEXT
+                )
+            """)
+            conn.commit()
+
+        logger.debug(f"Initialized execution metrics database: {self.metrics_db_path}")
+
+    def _log_api_call(self, method: str, latency_ms: float, success: bool,
+                      symbol: str = None, error: str = None):
+        """Log API call metrics to database."""
+        if not self.track_metrics:
+            return
+
+        with sqlite3.connect(self.metrics_db_path) as conn:
+            conn.execute("""
+                INSERT INTO api_calls (timestamp, method, symbol, latency_ms, success, error)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                datetime.now().isoformat(),
+                method,
+                symbol,
+                latency_ms,
+                success,
+                error
+            ))
+            conn.commit()
 
     def _parse_commission_from_fills(self, response: Dict) -> float:
         """
@@ -192,6 +243,10 @@ class BinanceExecutor(BaseExecutor):
             OrderExecutionError: If order submission fails
             ValueError: If quantity/price violates exchange constraints
         """
+        # Start timing
+        start_time = time.time()
+        error_msg = None
+
         try:
             # Get symbol info for validation
             symbol_info = self._get_or_cache_symbol_info(symbol)
@@ -225,6 +280,9 @@ class BinanceExecutor(BaseExecutor):
             )
             response = self.client.create_order(**order_params)
 
+            # Calculate latency
+            latency_ms = (time.time() - start_time) * 1000
+
             # Calculate order value for commission calculation
             filled_qty = float(response.get("executedQty", 0))
             # For market orders, use cummulativeQuoteQty; for limit orders, use price
@@ -252,15 +310,25 @@ class BinanceExecutor(BaseExecutor):
 
             logger.info(
                 f"Order submitted: {result['order_id']} "
-                f"status={result['status']}"
+                f"status={result['status']} latency={latency_ms:.0f}ms"
             )
+
+            # Log metrics
+            self._log_api_call("submit_order", latency_ms, True, symbol=symbol)
+
             return result
 
         except BinanceAPIException as e:
+            latency_ms = (time.time() - start_time) * 1000
+            error_msg = str(e)
             logger.error(f"Binance API error: {e}")
+            self._log_api_call("submit_order", latency_ms, False, symbol=symbol, error=error_msg)
             raise ExchangeAPIError(f"Order submission failed: {e}") from e
         except Exception as e:
+            latency_ms = (time.time() - start_time) * 1000
+            error_msg = str(e)
             logger.error(f"Order execution error: {e}")
+            self._log_api_call("submit_order", latency_ms, False, symbol=symbol, error=error_msg)
             raise OrderExecutionError(f"Failed to submit order: {e}") from e
 
     def submit_orders(self, orders: List[Dict]) -> List[Dict]:
