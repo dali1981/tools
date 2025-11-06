@@ -112,9 +112,36 @@ portfolio = PortfolioManager(
 # Add safety controls
 guard = SafetyGuard(
     initial_balance=10000,
-    max_drawdown=0.20,
-    max_trades_per_hour=20
+    max_drawdown=0.20,  # Stop if down 20% from initial capital
+    max_trades_per_hour=20,
+    drawdown_from_peak=False,  # Calculate from initial, not peak (default)
+    restore_state=True  # Restore circuit breaker state from DB (default)
 )
+
+# Check if trading is allowed
+can_trade, reason = guard.can_trade("BTCUSDT")
+if not can_trade:
+    print(f"Trading blocked: {reason}")
+
+# Reset circuit breaker if needed
+guard.reset(reason="Issue resolved")
+```
+
+#### Circuit Breaker Configuration
+
+The SafetyGuard supports two drawdown calculation modes:
+
+**Mode 1: From Initial Balance (Default, `drawdown_from_peak=False`)**
+- Portfolio: $1000 → $1200 → $960
+- Drawdown: (1000 - 960) / 1000 = 4.0%
+- **Recommended for most strategies** - less sensitive to volatility
+
+**Mode 2: From Peak Balance (`drawdown_from_peak=True`)**
+- Portfolio: $1000 → $1200 → $960
+- Drawdown: (1200 - 960) / 1200 = 20.0%
+- **More conservative** - triggers on intraday volatility
+
+The circuit breaker state persists across restarts via SQLite database.
 ```
 
 ## License

@@ -55,6 +55,8 @@ class SafetyGuard:
         max_consecutive_losses: int = 5,
         max_position_pct: float = 0.95,
         enable_circuit_breaker: bool = True,
+        drawdown_from_peak: bool = False,
+        restore_state: bool = True,
         db_path: str = "safety_metrics.db",
     ):
         """
@@ -69,6 +71,9 @@ class SafetyGuard:
             max_consecutive_losses: Stop after this many consecutive losses
             max_position_pct: Maximum % of balance in positions
             enable_circuit_breaker: Enable automatic circuit breaker
+            drawdown_from_peak: If True, calculate drawdown from peak balance.
+                               If False (default), calculate from initial balance.
+            restore_state: If True (default), restore circuit breaker state from database
             db_path: Path to SQLite database for metrics persistence
         """
         self.max_drawdown = max_drawdown
@@ -80,6 +85,7 @@ class SafetyGuard:
         self.max_consecutive_losses = max_consecutive_losses
         self.max_position_pct = max_position_pct
         self.enable_circuit_breaker = enable_circuit_breaker
+        self.drawdown_from_peak = drawdown_from_peak
 
         # State tracking
         self.state = CircuitBreakerState.CLOSED
@@ -97,9 +103,15 @@ class SafetyGuard:
         self.db_path = Path(db_path)
         self._init_database()
 
+        # Restore state from previous runs if enabled
+        if restore_state:
+            self._restore_state()
+
         logger.info(
             f"Initialized SafetyGuard (max_dd={max_drawdown*100}%, "
-            f"max_trades_hour={max_trades_per_hour}, db={db_path})"
+            f"max_trades_hour={max_trades_per_hour}, "
+            f"drawdown_from={'peak' if drawdown_from_peak else 'initial'}, "
+            f"state={self.state.value}, db={db_path})"
         )
 
     def _init_database(self):
@@ -135,6 +147,63 @@ class SafetyGuard:
             conn.commit()
 
         logger.info(f"Initialized safety metrics database: {self.db_path}")
+
+    def _restore_state(self):
+        """
+        Restore circuit breaker state from database.
+
+        Loads the most recent state and metrics from the database to maintain
+        continuity across script restarts.
+        """
+        try:
+            with sqlite3.connect(self.db_path) as conn:
+                # Get most recent violation to check circuit breaker state
+                violation = conn.execute("""
+                    SELECT state, balance, consecutive_losses, timestamp
+                    FROM violations
+                    ORDER BY timestamp DESC
+                    LIMIT 1
+                """).fetchone()
+
+                if violation:
+                    state_str, balance, consec_losses, timestamp = violation
+
+                    # Restore circuit breaker state
+                    if state_str == "open":
+                        self.state = CircuitBreakerState.OPEN
+                        logger.warning(
+                            f"Restored circuit breaker state: OPEN "
+                            f"(last violation: {timestamp})"
+                        )
+                    elif state_str == "manual":
+                        self.state = CircuitBreakerState.MANUAL
+                        logger.warning(
+                            f"Restored circuit breaker state: MANUAL "
+                            f"(last stop: {timestamp})"
+                        )
+
+                # Get most recent trade metrics to restore balance tracking
+                trade = conn.execute("""
+                    SELECT balance, consecutive_losses, peak_balance
+                    FROM safety_trades
+                    ORDER BY timestamp DESC
+                    LIMIT 1
+                """).fetchone()
+
+                if trade:
+                    balance, consec_losses, peak_balance = trade
+                    self.current_balance = balance
+                    self.consecutive_losses = consec_losses
+                    self.peak_balance = peak_balance
+                    logger.debug(
+                        f"Restored metrics: balance=${balance:.2f}, "
+                        f"peak=${peak_balance:.2f}, "
+                        f"consecutive_losses={consec_losses}"
+                    )
+
+        except sqlite3.Error as e:
+            logger.error(f"Failed to restore state from database: {e}")
+            # Continue with default initialization
 
     def can_trade(self, symbol: str) -> tuple[bool, str]:
         """
@@ -271,10 +340,31 @@ class SafetyGuard:
         )
 
     def get_drawdown(self) -> float:
-        """Calculate current drawdown from peak."""
-        if self.peak_balance == 0:
-            return 0.0
-        return (self.peak_balance - self.current_balance) / self.peak_balance
+        """
+        Calculate current drawdown.
+
+        Returns:
+            Drawdown as a fraction (0.0 to 1.0)
+
+        Note:
+            - If drawdown_from_peak=True: Calculates from peak balance reached
+            - If drawdown_from_peak=False (default): Calculates from initial balance
+
+            Example:
+                Portfolio: $1000 → $1200 → $960
+                - From peak: (1200 - 960) / 1200 = 20.0%
+                - From initial: (1000 - 960) / 1000 = 4.0%
+        """
+        if self.drawdown_from_peak:
+            # Calculate drawdown from peak balance (more conservative)
+            if self.peak_balance == 0:
+                return 0.0
+            return max(0.0, (self.peak_balance - self.current_balance) / self.peak_balance)
+        else:
+            # Calculate drawdown from initial balance (less conservative)
+            if self.initial_balance == 0:
+                return 0.0
+            return max(0.0, (self.initial_balance - self.current_balance) / self.initial_balance)
 
     def check_position_size(self, position_value: float) -> tuple[bool, str]:
         """
@@ -355,20 +445,57 @@ class SafetyGuard:
 
         logger.warning(f"🛑 Manual stop triggered: {reason}")
 
-    def reset(self, require_manual: bool = True):
+    def reset(self, require_manual: bool = False, reason: str = "Manual reset"):
         """
-        Reset circuit breaker.
+        Reset circuit breaker to CLOSED state.
 
         Args:
-            require_manual: If True, only reset manual stops
+            require_manual: If True, only allow reset when in MANUAL state.
+                          If False (default), allow reset from any state.
+            reason: Reason for reset (logged to database)
+
+        Returns:
+            True if reset successful, False otherwise
+
+        Example:
+            >>> # Reset after fixing issue
+            >>> guard.reset(reason="Fixed configuration issue")
+            >>>
+            >>> # Only reset manual stops
+            >>> guard.reset(require_manual=True, reason="Manual override cleared")
         """
         if require_manual and self.state != CircuitBreakerState.MANUAL:
-            logger.error("Cannot reset circuit breaker: not in manual state")
+            logger.error(
+                f"Cannot reset circuit breaker: state is {self.state.value}, "
+                f"not MANUAL (use require_manual=False to force reset)"
+            )
             return False
 
-        logger.info("Resetting circuit breaker to CLOSED state")
+        old_state = self.state.value
         self.state = CircuitBreakerState.CLOSED
         self.consecutive_losses = 0
+
+        # Log reset to database
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+                INSERT INTO violations (
+                    timestamp, reason, balance, drawdown,
+                    consecutive_losses, state
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                datetime.now().isoformat(),
+                f"RESET: {reason} (from {old_state})",
+                self.current_balance,
+                self.get_drawdown(),
+                0,  # Reset consecutive losses
+                self.state.value
+            ))
+            conn.commit()
+
+        logger.warning(
+            f"✅ Circuit breaker RESET: {old_state} → CLOSED (reason: {reason})"
+        )
         return True
 
     def get_state(self) -> CircuitBreakerState:

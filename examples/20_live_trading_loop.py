@@ -304,7 +304,7 @@ def run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_p
 
         # Step 6: Check safety
         logger.info("6. Safety checks...")
-        guard.current_balance = portfolio_value
+        # Note: Balance is tracked by SafetyGuard via record_trade(), not manually updated
 
         if orders:
             can_trade, reason = guard.can_trade(orders[0]["symbol"])
@@ -337,6 +337,10 @@ def run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_p
                 logger.debug(f"   Commission: {result.get('commission', 0)}")
                 executed += 1
 
+                # Track portfolio state before trade for PnL calculation
+                pnl_before = portfolio.realized_pnl
+
+                # Record trade in portfolio
                 portfolio.record_trade(
                     symbol=result["symbol"],
                     action=result["side"],
@@ -345,10 +349,18 @@ def run_iteration(executor, portfolio, guard, strategy, iteration, logger, csv_p
                     commission=result.get("commission", 0),
                 )
 
+                # Calculate actual PnL from this trade
+                pnl_after = portfolio.realized_pnl
+                trade_pnl = pnl_after - pnl_before
+
+                # Update portfolio value after trade
+                updated_portfolio_value = portfolio.get_total_value()
+
+                # Record trade in safety guard with actual PnL
                 guard.record_trade(
                     symbol=result["symbol"],
-                    pnl=0.0,
-                    new_balance=portfolio_value,
+                    pnl=trade_pnl,
+                    new_balance=updated_portfolio_value,
                 )
             else:
                 logger.error(f"   ✗ {result['symbol']}: {result.get('error', 'FAILED')}")
