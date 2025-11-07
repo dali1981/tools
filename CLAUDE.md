@@ -173,12 +173,26 @@ The library follows a strict pipeline architecture where each module has isolate
 - `ImpactEstimator`: Estimate market impact
 
 **tools.metrics**: Metrics computation (top-level module)
-- `PortfolioMetrics`: Compute portfolio statistics from PortfolioManager state
+- `PortfolioMetrics`: Compute portfolio statistics from PortfolioManager state (live trading)
 - Separates computation logic from data models (Pydantic) and state tracking (Manager classes)
 - Returns immutable `PortfolioStats` and `PositionStats` models
+- For comprehensive backtesting metrics, see `tools.factors.portfolio.PerformanceMetrics`
+
+**tools.trading_cost**: Transaction cost models (top-level module)
+- Pluggable transaction cost modeling for backtests and live execution
+- `TransactionCostModel`: Composable cost model (spread + slippage + market impact)
+- Spread models: `ConstantSpread`, `TieredSpread`, `CustomSpread`, `PiecewiseSpread`
+- Slippage models: `ConstantSlippage`, `VolumeBasedSlippage`
+- Impact models: `KyleLambdaImpact`, `LinearImpact`, `AlmgrenChrissImpact`
+- Used by both `PortfolioBacktest` (research) and live execution
 
 **tools.utils**: Utilities including centralized logging
 - `setup_logging()`: Centralized logging configuration
+
+**tools.factors**: Research/backtesting tools (LEGACY - see notes below)
+- ⚠️ Marked as legacy for production use, maintained for research notebooks
+- Active: `PortfolioConstructor`, `PortfolioBacktest`, `PerformanceMetrics`
+- Deprecated: `S3Loader` (use `DeltaLakeMarketDataProvider`), `config` (use env vars)
 
 ### Multi-Backend Support
 
@@ -480,9 +494,15 @@ metrics = session.run_iteration(executor, portfolio, guard, iteration)
 
 **Delta Lake on S3/MinIO:**
 ```python
-from tools.factors.loaders import S3Loader
-loader = S3Loader(endpoint_url="http://localhost:9000", bucket="crypto-data")
-df = loader.load_delta_table("btcusdt_1h")
+from tools.market_data import DeltaLakeMarketDataProvider
+
+provider = DeltaLakeMarketDataProvider(
+    table_path="s3://binance-data/warehouse/liquid_100_5m",
+    endpoint_url="http://localhost:9000",
+    access_key="minioadmin",  # Or set AWS_ACCESS_KEY_ID env var
+    secret_key="minioadmin"   # Or set AWS_SECRET_ACCESS_KEY env var
+)
+df = provider.get_ohlcv("BTCUSDT", interval="5m", limit=100)
 ```
 
 **Binance Live/Testnet:**
