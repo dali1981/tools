@@ -20,7 +20,6 @@ from .portfolio import (
 )
 from .pipeline import FactorPipeline
 from .utils import get_liquid_100_symbols
-from . import config
 from .exceptions import (
     FactorError,
     FactorValidationError,
@@ -65,7 +64,6 @@ __all__ = [
     "FactorPipeline",
     # Utilities
     "get_liquid_100_symbols",
-    "config",
     # Exceptions
     "FactorError",
     "FactorValidationError",

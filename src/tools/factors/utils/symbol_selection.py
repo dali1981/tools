@@ -2,10 +2,34 @@
 Symbol selection utilities for multi-asset portfolios.
 
 Provides functions to select N symbols from the liquid_100 dataset.
-Symbols are loaded from the config module which reflects actual MinIO data.
 """
 from typing import List
-from ..config import AVAILABLE_SYMBOLS
+
+# Available symbols from liquid_100_5m dataset
+# Auto-generated from MinIO warehouse on 2025-11-04
+# Total: 100 symbols
+AVAILABLE_SYMBOLS = [
+    'AAVEUSDT', 'ADAUSDT', 'ALGOUSDT', 'ANKRUSDT', 'APEUSDT',
+    'APTUSDT', 'ARBUSDT', 'ARUSDT', 'ATOMUSDT', 'AVAXUSDT',
+    'AXSUSDT', 'BALUSDT', 'BANDUSDT', 'BATUSDT', 'BCHUSDT',
+    'BEAMXUSDT', 'BNBUSDT', 'BONKUSDT', 'BTCUSDT', 'CAKEUSDT',
+    'CELOUSDT', 'CHZUSDT', 'COMPUSDT', 'CRVUSDT', 'DASHUSDT',
+    'DGBUSDT', 'DOGEUSDT', 'DOTUSDT', 'DYDXUSDT', 'EGLDUSDT',
+    'ENJUSDT', 'EOSUSDT', 'ETCUSDT', 'ETHUSDT', 'FILUSDT',
+    'FLOKIUSDT', 'FLOWUSDT', 'FLUXUSDT', 'FTMUSDT', 'GALAUSDT',
+    'GMXUSDT', 'GRTUSDT', 'HBARUSDT', 'ICPUSDT', 'ICXUSDT',
+    'IMXUSDT', 'INJUSDT', 'IOTAUSDT', 'KNCUSDT', 'KSMUSDT',
+    'LDOUSDT', 'LINKUSDT', 'LSKUSDT', 'LTCUSDT', 'MANAUSDT',
+    'MANTAUSDT', 'METISUSDT', 'MKRUSDT', 'NEARUSDT', 'NEOUSDT',
+    'ONEUSDT', 'ONTUSDT', 'OPUSDT', 'ORDIUSDT', 'PENDLEUSDT',
+    'PEPEUSDT', 'POLYXUSDT', 'QNTUSDT', 'QTUMUSDT', 'RDNTUSDT',
+    'RENDERUSDT', 'RLCUSDT', 'ROSEUSDT', 'RUNEUSDT', 'RVNUSDT',
+    'SANDUSDT', 'SCRTUSDT', 'SCUSDT', 'SHIBUSDT', 'SKLUSDT',
+    'SNXUSDT', 'SOLUSDT', 'STRKUSDT', 'STXUSDT', 'SUIUSDT',
+    'SUSHIUSDT', 'THETAUSDT', 'TONUSDT', 'TRXUSDT', 'UNIUSDT',
+    'VETUSDT', 'WANUSDT', 'WAXPUSDT', 'WIFUSDT', 'XLMUSDT',
+    'XRPUSDT', 'YFIUSDT', 'ZECUSDT', 'ZILUSDT', 'ZRXUSDT',
+]
 
 
 def get_liquid_100_symbols(n: int = None) -> List[str]:
@@ -30,15 +54,15 @@ def get_liquid_100_symbols(n: int = None) -> List[str]:
         # Get first 20 symbols
         symbols = get_liquid_100_symbols(20)
 
-        # Use with S3Loader
-        from tools.factors import S3Loader, get_liquid_100_symbols
-        from tools.factors.config import DEFAULT_TABLE_PATH
+        # Use with DeltaLakeMarketDataProvider
+        from tools.factors import get_liquid_100_symbols
+        from tools.market_data import DeltaLakeMarketDataProvider
 
-        data_loader = S3Loader(
-            table_path=DEFAULT_TABLE_PATH,
-            symbols=get_liquid_100_symbols(50),
-            ...
+        provider = DeltaLakeMarketDataProvider(
+            table_path="s3://binance-data/warehouse/liquid_100_5m",
+            endpoint_url="http://localhost:9000"
         )
+        symbols = get_liquid_100_symbols(50)
 
     Note:
         The symbol list is auto-generated from actual MinIO data.
