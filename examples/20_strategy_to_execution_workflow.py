@@ -29,12 +29,9 @@ import sys
 from datetime import datetime, timedelta
 import polars as pl
 
-from tools.execution import (
-    BinanceExecutor,
-    PortfolioManager,
-    SafetyGuard,
-    OrderSide,
-)
+from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard
+from tools.portfolio import PortfolioManager
+from tools.core.models import OrderSide, MarketOrder
 from tools.indicators import RSI, IndicatorExecutor
 
 
@@ -152,22 +149,22 @@ def compute_target_weights(signals: pl.DataFrame) -> dict[str, float]:
 
 
 def generate_orders(
-    current_positions: dict[str, dict],
+    current_positions: dict[str, float],
     target_weights: dict[str, float],
     current_prices: dict[str, float],
     portfolio_value: float,
-) -> list[dict]:
+) -> list[MarketOrder]:
     """
     Generate order list to rebalance from current positions to target weights.
 
     Args:
-        current_positions: {symbol: {'quantity': float, 'side': str}}
+        current_positions: {symbol: quantity} (positive for long, negative for short)
         target_weights: {symbol: weight} (negative for shorts)
         current_prices: {symbol: price}
         portfolio_value: Total portfolio value in USD
 
     Returns:
-        List of orders: [{"symbol": str, "side": str, "quantity": float}]
+        List of typed MarketOrder objects
     """
     print("Generating rebalancing orders...")
 
@@ -178,7 +175,7 @@ def generate_orders(
 
     for symbol in all_symbols:
         # Current position
-        current_qty = current_positions.get(symbol, {}).get("quantity", 0.0)
+        current_qty = current_positions.get(symbol, 0.0)
 
         # Target position
         target_weight = target_weights.get(symbol, 0.0)
@@ -198,19 +195,19 @@ def generate_orders(
         if abs(delta_qty * price) < 10:  # Min $10 order
             continue
 
-        # Generate order
+        # Generate typed order
         if delta_qty > 0:
-            orders.append({
-                "symbol": symbol,
-                "side": "BUY",
-                "quantity": abs(delta_qty),
-            })
+            orders.append(MarketOrder(
+                symbol=symbol,
+                side=OrderSide.BUY,
+                quantity=abs(delta_qty)
+            ))
         else:
-            orders.append({
-                "symbol": symbol,
-                "side": "SELL",
-                "quantity": abs(delta_qty),
-            })
+            orders.append(MarketOrder(
+                symbol=symbol,
+                side=OrderSide.SELL,
+                quantity=abs(delta_qty)
+            ))
 
     return orders
 
@@ -240,15 +237,16 @@ def main():
         sys.exit(1)
 
     # Step 1: Initialize components
-    print("STEP 1: Initialize Executor, Portfolio, Safety")
+    print("STEP 1: Initialize Exchange, Engine, Portfolio, Safety")
     print("-" * 70)
 
-    executor = BinanceExecutor(
+    exchange = BinanceExchange(
         api_key=api_key,
         api_secret=api_secret,
         testnet=True
     )
-    print("✓ BinanceExecutor initialized (testnet)")
+    engine = ExecutionEngine(exchange)
+    print("✓ BinanceExchange and ExecutionEngine initialized (testnet)")
 
     portfolio = PortfolioManager(
         initial_balance=INITIAL_CAPITAL,
@@ -291,20 +289,23 @@ def main():
     # Step 5: Get current positions and prices
     print("STEP 5: Fetch Current Positions and Prices")
     print("-" * 70)
-    current_positions = executor.get_positions()
+
+    # Get positions from portfolio tracker
+    stats = portfolio.get_stats()
+    current_positions = {symbol: pos.quantity for symbol, pos in stats.positions.items()}
     print(f"✓ Current positions: {len(current_positions)}")
-    for symbol, pos in current_positions.items():
-        print(f"   {symbol}: {pos['quantity']} ({pos['side']})")
+    for symbol, qty in current_positions.items():
+        print(f"   {symbol}: {qty:.5f}")
 
     # Get current prices
     current_prices = {}
     for symbol in SYMBOLS:
-        ticker = executor.client.get_symbol_ticker(symbol=symbol)
+        ticker = exchange.client.get_symbol_ticker(symbol=symbol)
         current_prices[symbol] = float(ticker["price"])
         print(f"   {symbol} price: ${current_prices[symbol]:,.2f}")
 
     # Get account balance
-    balances = executor.get_account_balance()
+    balances = exchange.get_account_balance()
     usdt_balance = balances.get("USDT", 0)
     print(f"   USDT balance: ${usdt_balance:,.2f}")
     print()
@@ -330,8 +331,8 @@ def main():
 
     print(f"✓ Generated {len(orders)} orders:")
     for order in orders:
-        value = order["quantity"] * current_prices[order["symbol"]]
-        print(f"   {order['side']:4} {order['quantity']:.5f} {order['symbol']} (${value:.2f})")
+        value = order.quantity * current_prices[order.symbol]
+        print(f"   {order.side.value:4} {order.quantity:.5f} {order.symbol} (${value:.2f})")
     print()
 
     # Step 7: Check safety rules
@@ -358,29 +359,33 @@ def main():
         if response == "yes":
             print()
             print("Submitting orders...")
-            results = executor.submit_orders(orders)
 
-            # Record trades in safety guard
-            for _ in results:
+            # Submit each order individually
+            results = []
+            for order in orders:
+                result = engine.submit_order(order)
+                results.append(result)
+
+                # Record trade in safety guard
                 guard.record_trade()
 
             # Display results
             print()
             print("✓ Orders submitted:")
             for result in results:
-                if result.get("status") == "FILLED":
-                    print(f"   ✓ {result['symbol']} {result['side']}: {result['filled_quantity']} @ ${result.get('price', 0):,.2f}")
+                if result.is_filled:
+                    print(f"   ✓ {result.symbol} {result.side.value}: {result.filled_quantity} @ ${result.average_price:,.2f}")
 
                     # Update portfolio tracker
                     portfolio.record_trade(
-                        symbol=result["symbol"],
-                        action=result["side"],
-                        quantity=result["filled_quantity"],
-                        price=result.get("price", 0),
-                        commission=result.get("commission", 0),
+                        symbol=result.symbol,
+                        action=result.side.value,
+                        quantity=result.filled_quantity,
+                        price=result.average_price,
+                        commission=result.commission,
                     )
                 else:
-                    print(f"   ✗ {result['symbol']}: {result.get('error', 'FAILED')}")
+                    print(f"   ✗ {result.symbol}: {result.status.value}")
 
             print()
 
@@ -388,8 +393,7 @@ def main():
             print("STEP 9: Updated Portfolio")
             print("-" * 70)
 
-            new_balances = executor.get_account_balance()
-            new_positions = executor.get_positions()
+            new_balances = exchange.get_account_balance()
 
             print("Account balances:")
             for asset in ["USDT", "BTC", "ETH"]:
@@ -397,17 +401,17 @@ def main():
                     print(f"   {asset}: {new_balances[asset]:,.8f}")
 
             print()
-            print("Positions:")
-            for symbol, pos in new_positions.items():
-                print(f"   {symbol}: {pos['quantity']:.5f}")
+            print("Positions (from portfolio tracker):")
+            new_stats = portfolio.get_stats()
+            for symbol, pos in new_stats.positions.items():
+                print(f"   {symbol}: {pos.quantity:.5f}")
 
             print()
 
             # Portfolio stats
-            stats = portfolio.get_stats()
             print("Portfolio stats:")
-            print(f"   Total trades: {stats.total_trades}")
-            print(f"   Total return: {stats.total_return_pct:.2f}%")
+            print(f"   Total trades: {new_stats.total_trades}")
+            print(f"   Total return: {new_stats.total_return_pct:.2f}%")
         else:
             print()
             print("Skipped order submission")
@@ -421,11 +425,11 @@ def main():
     print("  1. Load data (Delta Lake or Binance API)")
     print("  2. Generate signals (RSI mean reversion)")
     print("  3. Compute target weights (equal-weight long/short)")
-    print("  4. Fetch current positions from Binance")
-    print("  5. Generate rebalancing orders")
+    print("  4. Fetch current positions from portfolio tracker")
+    print("  5. Generate rebalancing orders (typed MarketOrder objects)")
     print("  6. Check safety rules (circuit breaker)")
-    print("  7. Submit orders via executor")
-    print("  8. Track portfolio locally")
+    print("  7. Submit orders via ExecutionEngine")
+    print("  8. Track portfolio locally with PortfolioManager")
     print()
     print("Next steps:")
     print("  - Replace mock data with real Delta Lake pipeline")

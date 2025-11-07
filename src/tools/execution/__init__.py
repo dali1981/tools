@@ -14,20 +14,21 @@ Note:
 - Historical data in tools.market_data
 
 Example:
-    >>> from tools.execution import BinanceExecutor, SafetyGuard, TradingSession
+    >>> from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
     >>> from tools.portfolio import PortfolioManager
     >>> from tools.strategies import FactorStrategy
     >>> from tools.core.models import RiskConstraints
     >>> from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
     >>>
     >>> # Initialize components
-    >>> executor = BinanceExecutor(api_key="key", api_secret="secret", testnet=True)
+    >>> exchange = BinanceExchange(api_key="key", api_secret="secret", testnet=True)
+    >>> engine = ExecutionEngine(exchange)
     >>> portfolio = PortfolioManager(initial_balance=10000, symbols=["BTCUSDT"])
     >>> guard = SafetyGuard(initial_balance=10000, max_drawdown=0.20)
     >>>
     >>> # Initialize data services
-    >>> historical_data = BinanceMarketDataProvider(executor)
-    >>> price_service = BinanceMarketPriceService(executor)
+    >>> historical_data = BinanceMarketDataProvider(exchange)
+    >>> price_service = BinanceMarketPriceService(exchange)
     >>>
     >>> # Initialize trading session
     >>> session = TradingSession(
@@ -38,7 +39,7 @@ Example:
     ... )
     >>>
     >>> # Run iteration
-    >>> metrics = session.run_iteration(executor, portfolio, guard, iteration=1)
+    >>> metrics = session.run_iteration(engine, portfolio, guard, iteration=1, exchange=exchange)
 """
 
 # Core types (imported from tools.orders)
@@ -96,18 +97,22 @@ __all__ = [
     # Order generation and session
     "OrderGenerator",
     "TradingSession",
-    # New architecture (preferred)
+    # Exchange and execution (preferred architecture)
     "Exchange",
     "BinanceExchange",
     "MockExchange",
     "ExecutionEngine",
-    # Executors (deprecated - backward compatibility)
-    "BaseExecutor",
-    "BinanceExecutor",
     # Safety
     "SafetyGuard",
     "CircuitBreakerState",
 ]
+
+# DEPRECATED: BinanceExecutor and BaseExecutor are deprecated
+# They remain importable but are not in __all__
+# Use BinanceExchange + ExecutionEngine instead:
+#   from tools.execution import BinanceExchange, ExecutionEngine
+#   exchange = BinanceExchange(api_key, api_secret, testnet=True)
+#   engine = ExecutionEngine(exchange)
 
 __version__ = "0.1.0"
 

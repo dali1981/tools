@@ -4,7 +4,7 @@ Trading session orchestrator.
 Coordinates the full trading pipeline: Strategy → Factors → Risk → Execution
 """
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Dict, Optional
 from datetime import datetime
 
 from tools.core.models import IterationMetrics, RiskConstraints
@@ -12,9 +12,12 @@ from tools.strategies import FactorStrategy
 from tools.factors.portfolio import PortfolioConstructor
 from tools.risk import PositionSizer
 from tools.execution.core.order_generator import OrderGenerator
+from tools.execution.core.symbol_info import SymbolInfo
 
 if TYPE_CHECKING:
     from tools.execution.executors.binance_clean import BinanceExecutor
+    from tools.execution.exchange import Exchange
+    from tools.execution.engines import ExecutionEngine
     from tools.portfolio import PortfolioManager
     from tools.execution.safety.circuit_breaker import SafetyGuard
     from tools.market_data import MarketDataProvider, MarketPriceService
@@ -74,12 +77,17 @@ class TradingSession:
         self.historical_data_provider = historical_data_provider
         self.price_service = price_service
 
+        # Track startup validation
+        self._balance_validated = False
+        self._symbol_infos: Optional[Dict[str, SymbolInfo]] = None
+
     def run_iteration(
         self,
-        executor: 'BinanceExecutor',
+        executor: 'ExecutionEngine',
         portfolio: 'PortfolioManager',
         guard: 'SafetyGuard',
         iteration: int,
+        exchange: Optional['Exchange'] = None,
     ) -> IterationMetrics:
         """
         Execute one complete trading iteration.
@@ -88,18 +96,50 @@ class TradingSession:
         Strategy → Factors → Risk → Orders → Execution → Tracking
 
         Args:
-            executor: Exchange executor
+            executor: ExecutionEngine for order submission (or legacy BinanceExecutor)
             portfolio: Portfolio manager
             guard: Safety guard
             iteration: Current iteration number
+            exchange: Exchange interface (auto-detected from executor if not provided)
 
         Returns:
             IterationMetrics with complete iteration data
 
         Raises:
             RuntimeError: If iteration fails
+
+        Note:
+            On first iteration, validates startup balance and fetches symbol info.
         """
         logger.info(f"Starting iteration {iteration}")
+
+        # Auto-detect exchange from executor
+        if exchange is None:
+            if hasattr(executor, 'exchange'):
+                exchange = executor.exchange
+            else:
+                logger.warning(
+                    "No exchange provided and could not auto-detect. "
+                    "Symbol info will not be used for precision rounding."
+                )
+
+        # First iteration: validate balance and fetch symbol info
+        if iteration == 1 and not self._balance_validated:
+            if exchange is not None and hasattr(executor, 'validate_startup_balance'):
+                logger.info("Validating startup balance...")
+                account = executor.validate_startup_balance(portfolio.initial_balance)
+                logger.info(
+                    f"Balance validated: {account.get_balance('USDT'):.2f} USDT available"
+                )
+                self._balance_validated = True
+
+            # Fetch symbol info for all symbols
+            if exchange is not None:
+                logger.info(f"Fetching symbol info for {len(portfolio.symbols)} symbols...")
+                self._symbol_infos = exchange.get_exchange_info(portfolio.symbols)
+                logger.info(f"Loaded symbol info for {len(self._symbol_infos)} symbols")
+            else:
+                logger.warning("No exchange available - using default precision")
 
         # Step 1: Get current prices from price service
         prices = self.price_service.get_current_prices(portfolio.symbols)
@@ -130,12 +170,13 @@ class TradingSession:
             f"Applied constraints: gross_leverage={constrained_weights.gross_leverage():.2f}"
         )
 
-        # Step 5: Generate orders
+        # Step 5: Generate orders (with symbol info for precision rounding)
         orders = self.order_generator.generate_orders(
             target_weights=constrained_weights,
             portfolio=portfolio,
             prices=prices,
             total_capital=total_capital,
+            symbol_infos=self._symbol_infos,  # Pass exchange-specific precision
         )
         logger.info(f"Generated {len(orders)} orders")
 

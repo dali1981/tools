@@ -4,13 +4,14 @@ Order generation from portfolio rebalancing.
 Converts target weights to executable orders based on current positions.
 """
 import logging
-from typing import List, Dict, TYPE_CHECKING
+from typing import List, Dict, Optional, TYPE_CHECKING
 
-from ..core.types import OrderSide
+from tools.orders import OrderSide
 
 if TYPE_CHECKING:
     from tools.core.models import PortfolioWeights, Order, MarketOrder
     from tools.portfolio import PortfolioManager
+    from tools.execution.core.symbol_info import SymbolInfo
 
 logger = logging.getLogger(__name__)
 
@@ -40,17 +41,19 @@ class OrderGenerator:
     def __init__(
         self,
         min_notional: float = 10.0,
-        quantity_precision: int = 3,
     ):
         """
         Initialize order generator.
 
         Args:
-            min_notional: Minimum order value (exchange constraint)
-            quantity_precision: Decimal places for quantity (exchange constraint)
+            min_notional: Minimum order value (default fallback)
+                         Prefer using SymbolInfo.min_notional from exchange
+
+        Note:
+            quantity_precision parameter has been removed.
+            Use symbol_infos parameter in generate_orders() for asset-specific precision.
         """
         self.min_notional = min_notional
-        self.quantity_precision = quantity_precision
 
     def generate_orders(
         self,
@@ -58,6 +61,7 @@ class OrderGenerator:
         portfolio: 'PortfolioManager',
         prices: Dict[str, float],
         total_capital: float,
+        symbol_infos: Optional[Dict[str, 'SymbolInfo']] = None,
     ) -> List['Order']:
         """
         Generate rebalancing orders from target weights.
@@ -74,6 +78,9 @@ class OrderGenerator:
             portfolio: Current portfolio state
             prices: Current market prices
             total_capital: Total portfolio value (for sizing)
+            symbol_infos: Optional dict of SymbolInfo for asset-specific rounding.
+                         If provided, uses exchange precision rules (floor for BUY, round for SELL).
+                         If not provided, uses default 3 decimal precision.
 
         Returns:
             List of typed Order objects ready for execution
@@ -126,11 +133,28 @@ class OrderGenerator:
                 )
                 continue
 
-            # Round quantity
-            rounded_quantity = round(abs(delta_quantity), self.quantity_precision)
-
             # Determine side
             side = OrderSide.BUY if delta_quantity > 0 else OrderSide.SELL
+
+            # Round quantity using SymbolInfo if available
+            if symbol_infos and symbol in symbol_infos:
+                from tools.execution.core.validation import OrderValidator
+                symbol_info = symbol_infos[symbol]
+
+                if side == OrderSide.BUY:
+                    # Floor for BUY to stay under budget
+                    rounded_quantity = OrderValidator.round_quantity_for_buy(
+                        abs(delta_quantity), symbol_info
+                    )
+                else:
+                    # Normal rounding for SELL
+                    rounded_quantity = OrderValidator.round_quantity_for_sell(
+                        abs(delta_quantity), symbol_info
+                    )
+            else:
+                # Fallback to default precision if symbol_infos not provided
+                logger.debug(f"No SymbolInfo for {symbol}, using default 3 decimal precision")
+                rounded_quantity = round(abs(delta_quantity), 3)
 
             # Create typed MarketOrder
             order = MarketOrder(

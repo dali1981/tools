@@ -109,25 +109,32 @@ print(f"Cost drag: {results['summary']['transaction_costs_pct']:.2f}%")
 ### Live Execution on Binance
 
 ```python
-from tools.execution import BinanceExecutor, PortfolioManager, SafetyGuard
+from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard
+from tools.portfolio import PortfolioManager
+from tools.core.models import MarketOrder, OrderSide
 
 # Connect to Binance testnet
-executor = BinanceExecutor(
+exchange = BinanceExchange(
     api_key="your_testnet_key",
     api_secret="your_testnet_secret",
     testnet=True
 )
 
-# Check account balances and positions
-balances = executor.get_account_balance()
-positions = executor.get_positions()
+engine = ExecutionEngine(exchange)
 
-# Submit batch orders (vector of orders)
-orders = [
-    {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001},
-    {"symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01},
-]
-results = executor.submit_orders(orders)
+# Check account balances
+balances = exchange.get_account_balance()
+
+# Submit typed orders
+order1 = MarketOrder(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001)
+order2 = MarketOrder(symbol="ETHUSDT", side=OrderSide.BUY, quantity=0.01)
+
+result1 = engine.submit_order(order1)
+result2 = engine.submit_order(order2)
+
+# Check results
+if result1.is_filled:
+    print(f"✓ BTC order filled at ${result1.average_price:.2f}")
 
 # Track portfolio locally
 portfolio = PortfolioManager(

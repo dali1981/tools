@@ -27,9 +27,9 @@ Example:
     >>> impact = impact_estimator.estimate_kyle_impact(order_size, daily_volume, params['lambda'])
     >>>
     >>> # Fetch market data
-    >>> from tools.execution import BinanceExecutor
-    >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
-    >>> provider = BinanceMarketDataProvider(executor)
+    >>> from tools.execution import BinanceExchange
+    >>> exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+    >>> provider = BinanceMarketDataProvider(exchange)
     >>> df = provider.get_ohlcv("BTCUSDT", interval="1h", limit=100)
 """
 

@@ -19,7 +19,8 @@ Prerequisites:
 import os
 import sys
 from datetime import datetime
-from tools.execution import BinanceExecutor
+from tools.execution import BinanceExchange, ExecutionEngine
+from tools.core.models import MarketOrder, OrderSide
 
 def main():
     print("="*70)
@@ -45,14 +46,15 @@ def main():
     print(f"✓ API Secret found: {api_secret[:8]}...{api_secret[-4:]}")
     print()
 
-    # Initialize executor
-    print("1. Initializing BinanceExecutor...")
+    # Initialize exchange and execution engine
+    print("1. Initializing BinanceExchange and ExecutionEngine...")
     try:
-        executor = BinanceExecutor(
+        exchange = BinanceExchange(
             api_key=api_key,
             api_secret=api_secret,
             testnet=True
         )
+        engine = ExecutionEngine(exchange)
         print("   ✓ Connected to Binance testnet")
         print()
     except Exception as e:
@@ -62,7 +64,7 @@ def main():
     # Test 1: Get account balance
     print("2. Fetching account balances...")
     try:
-        balances = executor.get_account_balance()
+        balances = exchange.get_account_balance()
         print(f"   ✓ Account balances retrieved")
         print()
         if balances:
@@ -88,18 +90,16 @@ def main():
     # Test 2: Get symbol info
     print("3. Fetching BTCUSDT symbol info...")
     try:
-        symbol_info = executor.get_symbol_info("BTCUSDT")
+        symbol_info = exchange.get_symbol_info("BTCUSDT")
         print(f"   ✓ Symbol info retrieved")
         print()
-        print(f"   Symbol: {symbol_info['symbol']}")
-        print(f"   Status: {symbol_info['status']}")
-        print(f"   Base:   {symbol_info['base_asset']}")
-        print(f"   Quote:  {symbol_info['quote_asset']}")
-        if symbol_info['lot_size']:
-            print(f"   Min Qty:   {symbol_info['lot_size']['min_qty']}")
-            print(f"   Step Size: {symbol_info['lot_size']['step_size']}")
-        if symbol_info['min_notional']:
-            print(f"   Min Notional: ${symbol_info['min_notional']}")
+        print(f"   Symbol: {symbol_info.symbol}")
+        print(f"   Base:   {symbol_info.base_asset}")
+        print(f"   Quote:  {symbol_info.quote_asset}")
+        print(f"   Min Qty:   {symbol_info.min_qty}")
+        print(f"   Step Size: {symbol_info.step_size}")
+        print(f"   Min Notional: ${symbol_info.min_notional}")
+        print(f"   Precision: {symbol_info.precision} decimals")
         print()
     except Exception as e:
         print(f"   ❌ Failed to get symbol info: {e}")
@@ -109,8 +109,8 @@ def main():
     print("4. Fetching current BTC and ETH prices...")
     try:
         # Binance client has get_symbol_ticker method
-        btc_ticker = executor.client.get_symbol_ticker(symbol="BTCUSDT")
-        eth_ticker = executor.client.get_symbol_ticker(symbol="ETHUSDT")
+        btc_ticker = exchange.client.get_symbol_ticker(symbol="BTCUSDT")
+        eth_ticker = exchange.client.get_symbol_ticker(symbol="ETHUSDT")
 
         btc_price = float(btc_ticker['price'])
         eth_price = float(eth_ticker['price'])
@@ -126,27 +126,8 @@ def main():
         btc_price = 0
         eth_price = 0
 
-    # Test 4: Get current positions (from balances)
-    print("5. Checking current positions...")
-    try:
-        positions = executor.get_positions()
-        if positions:
-            print(f"   ✓ Found {len(positions)} positions:")
-            print()
-            for symbol, pos in positions.items():
-                print(f"   {symbol}:")
-                print(f"      Quantity: {pos['quantity']}")
-                print(f"      Side: {pos['side']}")
-            print()
-        else:
-            print("   No open positions (flat)")
-            print()
-    except Exception as e:
-        print(f"   ❌ Failed to get positions: {e}")
-        print()
-
-    # Test 5: Optionally submit a test order
-    print("6. Test Order Submission (Optional)")
+    # Test 4: Optionally submit a test order
+    print("5. Test Order Submission (Optional)")
     print()
     print("   Do you want to submit a small test order?")
     print("   This will BUY $11 worth of BTC on testnet")
@@ -179,25 +160,28 @@ def main():
                     print(f"      Estimated value: ${quantity * btc_price:.2f}")
                     print()
 
-                    result = executor.submit_order(
+                    # Create typed order
+                    order = MarketOrder(
                         symbol="BTCUSDT",
-                        side="BUY",
-                        quantity=quantity,
-                        order_type="MARKET"
+                        side=OrderSide.BUY,
+                        quantity=quantity
                     )
+
+                    # Submit via ExecutionEngine
+                    result = engine.submit_order(order)
 
                     print("   ✓ Order submitted successfully!")
                     print()
-                    print(f"   Order ID: {result['order_id']}")
-                    print(f"   Status: {result['status']}")
-                    print(f"   Filled: {result['filled_quantity']:.5f} BTC")
-                    if result.get('price'):
-                        print(f"   Price: ${result['price']:,.2f}")
+                    print(f"   Order ID: {result.order_id}")
+                    print(f"   Status: {result.status.value}")
+                    print(f"   Filled: {result.filled_quantity:.5f} BTC")
+                    if result.average_price:
+                        print(f"   Average Price: ${result.average_price:,.2f}")
                     print()
 
                     # Show updated balance
                     print("   Updated balances:")
-                    new_balances = executor.get_account_balance()
+                    new_balances = exchange.get_account_balance()
                     for asset in ['BTC', 'USDT']:
                         if asset in new_balances:
                             print(f"      {asset:>6}: {new_balances[asset]:>15,.8f}")
@@ -221,15 +205,14 @@ def main():
     print("✓ Fetched account balances")
     print("✓ Retrieved symbol information")
     print("✓ Got current market prices")
-    print("✓ Checked positions")
     print()
-    print("The BinanceExecutor is working correctly!")
+    print("The BinanceExchange and ExecutionEngine are working correctly!")
     print()
     print("Next steps:")
     print("  1. Build a strategy module (signals, portfolio weights)")
     print("  2. Use SafetyGuard for risk management")
     print("  3. Generate orders from strategy")
-    print("  4. Submit orders via executor.submit_orders(orders)")
+    print("  4. Submit orders via engine.submit_order(order)")
     print()
     print("For a complete trading system example, see:")
     print("  ~/trading_project/rl-trading-lab/examples/live_trading_example.py")

@@ -6,19 +6,20 @@ Separate from historical OHLCV data providers.
 
 Example:
     >>> from tools.market_data import BinanceMarketPriceService
-    >>> from tools.execution import BinanceExecutor
+    >>> from tools.execution import BinanceExchange
     >>>
-    >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
-    >>> price_service = BinanceMarketPriceService(executor)
+    >>> exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+    >>> price_service = BinanceMarketPriceService(exchange)
     >>> prices = price_service.get_current_prices(["BTCUSDT", "ETHUSDT"])
     >>> # {"BTCUSDT": 67000.0, "ETHUSDT": 3500.0}
 """
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Union
 import logging
 
 if TYPE_CHECKING:
+    from tools.execution.exchange.binance import BinanceExchange
     from tools.execution.executors.binance_clean import BinanceExecutor
 
 logger = logging.getLogger(__name__)
@@ -69,23 +70,37 @@ class BinanceMarketPriceService(MarketPriceService):
     """
     Live market price service backed by Binance API.
 
-    Fetches real-time ticker prices using the executor's API client.
+    Fetches real-time ticker prices using the exchange's API client.
 
     Example:
-        >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
-        >>> price_service = BinanceMarketPriceService(executor)
+        >>> from tools.execution import BinanceExchange
+        >>> exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+        >>> price_service = BinanceMarketPriceService(exchange)
         >>> prices = price_service.get_current_prices(["BTCUSDT"])
         >>> # {"BTCUSDT": 67000.0}
+
+        Backward compatible with BinanceExecutor:
+        >>> from tools.execution import BinanceExecutor
+        >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
+        >>> price_service = BinanceMarketPriceService(executor)  # Uses executor.exchange internally
     """
 
-    def __init__(self, executor: "BinanceExecutor"):
+    def __init__(self, exchange: Union["BinanceExchange", "BinanceExecutor"]):
         """
-        Initialize price service with Binance executor.
+        Initialize price service with Binance exchange.
 
         Args:
-            executor: BinanceExecutor instance for API access
+            exchange: BinanceExchange instance for API access.
+                     Also accepts BinanceExecutor for backward compatibility
+                     (will use executor.exchange internally).
         """
-        self.executor = executor
+        # Handle backward compatibility: BinanceExecutor has .exchange attribute
+        if hasattr(exchange, 'exchange'):
+            # BinanceExecutor passed - extract the exchange
+            self.exchange = exchange.exchange
+        else:
+            # BinanceExchange passed directly
+            self.exchange = exchange
 
     def get_current_price(self, symbol: str) -> float:
         """
@@ -101,7 +116,7 @@ class BinanceMarketPriceService(MarketPriceService):
             RuntimeError: If price fetching fails
         """
         try:
-            ticker = self.executor.client.get_symbol_ticker(symbol=symbol)
+            ticker = self.exchange.client.get_symbol_ticker(symbol=symbol)
             return float(ticker["price"])
         except Exception as e:
             logger.error(f"Failed to fetch price for {symbol}: {e}")

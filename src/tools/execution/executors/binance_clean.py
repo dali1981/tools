@@ -1,5 +1,14 @@
 """
-Clean Binance executor - pure API interface without strategy logic.
+Clean Binance executor - DEPRECATED: Use ExecutionEngine + BinanceExchange instead.
+
+DEPRECATION NOTICE:
+This class is now a compatibility wrapper around ExecutionEngine + BinanceExchange.
+New code should use:
+    >>> from tools.execution import BinanceExchange, ExecutionEngine
+    >>> exchange = BinanceExchange(api_key, api_secret, testnet=True)
+    >>> engine = ExecutionEngine(exchange)
+
+Legacy interface maintained for backward compatibility.
 
 This executor provides a direct interface to Binance API for:
 - Order submission (market/limit)
@@ -10,6 +19,7 @@ Strategy logic (when to buy/sell, position checks) should be in separate modules
 """
 
 import logging
+import warnings
 from typing import Dict, List, Optional
 from datetime import datetime
 from decimal import Decimal
@@ -27,15 +37,17 @@ except ImportError:
 from .base import BaseExecutor
 from ..core.exceptions import OrderExecutionError, ExchangeAPIError
 from ..core.symbol_info import SymbolInfo, OrderValidator
-from ..core.types import OrderSide, OrderType, OrderStatus
+from ..exchange import BinanceExchange
+from ..engines import ExecutionEngine
 
 # Delay imports to avoid circular dependency
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-    from tools.core.models import (
+    from tools.orders import (
         Order, MarketOrder, LimitOrder, StopLossOrder, StopLossLimitOrder,
-        ExecutionResult, Success, Failure, Result
+        ExecutionResult
     )
+    from tools.core.models import Success, Failure, Result
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +102,8 @@ class BinanceExecutor(BaseExecutor):
         """
         Initialize Binance executor.
 
+        DEPRECATED: Use BinanceExchange + ExecutionEngine directly instead.
+
         Args:
             api_key: Binance API key
             api_secret: Binance API secret
@@ -98,6 +112,16 @@ class BinanceExecutor(BaseExecutor):
             metrics_db_path: Path to metrics database
             track_metrics: Enable performance metrics tracking
         """
+        # Emit deprecation warning
+        warnings.warn(
+            "BinanceExecutor is deprecated. Use BinanceExchange + ExecutionEngine instead:\n"
+            "  from tools.execution import BinanceExchange, ExecutionEngine\n"
+            "  exchange = BinanceExchange(api_key, api_secret, testnet=True)\n"
+            "  engine = ExecutionEngine(exchange, commission_rate=0.001)",
+            DeprecationWarning,
+            stacklevel=2
+        )
+
         if Client is None:
             raise ImportError(
                 "python-binance is required. Install with: uv add python-binance"
@@ -107,15 +131,14 @@ class BinanceExecutor(BaseExecutor):
         self.commission_rate = commission_rate
         self.track_metrics = track_metrics
 
-        # Initialize Binance client
-        if testnet:
-            self.client = Client(
-                api_key, api_secret, testnet=True, tld="vision"
-            )
-        else:
-            self.client = Client(api_key, api_secret)
+        # Initialize new architecture (BinanceExchange + ExecutionEngine)
+        self.exchange = BinanceExchange(api_key, api_secret, testnet=testnet)
+        self.engine = ExecutionEngine(self.exchange, commission_rate=commission_rate)
 
-        # Symbol info cache to avoid repeated API calls
+        # Keep client reference for backward compatibility with legacy methods
+        self.client = self.exchange.client
+
+        # Symbol info cache (now delegated to exchange)
         self._symbol_info_cache: Dict[str, SymbolInfo] = {}
 
         # Metrics tracking
@@ -234,6 +257,8 @@ class BinanceExecutor(BaseExecutor):
         """
         Submit a single order to Binance.
 
+        DEPRECATED: This method now delegates to ExecutionEngine.
+
         Args:
             order: Typed Order object (MarketOrder, LimitOrder, etc.)
 
@@ -243,60 +268,23 @@ class BinanceExecutor(BaseExecutor):
         Raises:
             OrderExecutionError: If order submission fails
         """
-        # Runtime import to avoid circular dependency
-        from tools.core.models import Order, ExecutionResult
-
+        # Delegate to ExecutionEngine
         start_time = time.time()
-        error_msg = None
 
         try:
-            # Get symbol info for validation
-            symbol_info = self._get_or_cache_symbol_info(order.symbol)
+            result = self.engine.submit_order(order)
 
-            # Build Binance API parameters based on order type
-            order_params = self._build_order_params(order)
-
-            # Validate and round order parameters
-            order_params = OrderValidator.preprocess_order(order_params, symbol_info)
-
-            # Request FULL response type to get fills array
-            order_params["newOrderRespType"] = "FULL"
-
-            # Submit order
-            logger.info(
-                f"Submitting {order.order_type.value} order: {order.side.value} "
-                f"{order_params['quantity']} {order.symbol}"
-            )
-            response = self.client.create_order(**order_params)
-
-            # Calculate latency
+            # Log metrics for backward compatibility
             latency_ms = (time.time() - start_time) * 1000
-
-            # Parse response and create ExecutionResult
-            result = self._parse_order_response(response, order)
-
-            logger.info(
-                f"Order submitted: {result.order_id} "
-                f"status={result.status.value} latency={latency_ms:.0f}ms"
-            )
-
-            # Log metrics
             self._log_api_call("submit_order", latency_ms, True, symbol=order.symbol)
 
             return result
 
-        except BinanceAPIException as e:
-            latency_ms = (time.time() - start_time) * 1000
-            error_msg = str(e)
-            logger.error(f"Binance API error: {e}")
-            self._log_api_call("submit_order", latency_ms, False, symbol=order.symbol, error=error_msg)
-            raise ExchangeAPIError(f"Order submission failed: {e}") from e
         except Exception as e:
+            # Log metrics on failure
             latency_ms = (time.time() - start_time) * 1000
-            error_msg = str(e)
-            logger.error(f"Order execution error: {e}")
-            self._log_api_call("submit_order", latency_ms, False, symbol=order.symbol, error=error_msg)
-            raise OrderExecutionError(f"Failed to submit order: {e}") from e
+            self._log_api_call("submit_order", latency_ms, False, symbol=order.symbol, error=str(e))
+            raise
 
     def _build_order_params(self, order: 'Order') -> Dict:
         """
@@ -421,33 +409,16 @@ class BinanceExecutor(BaseExecutor):
         """
         Submit multiple orders in batch.
 
+        DEPRECATED: This method now delegates to ExecutionEngine.
+
         Args:
             orders: List of Order objects
 
         Returns:
             List of Result objects - Success[ExecutionResult] or Failure[OrderExecutionError]
         """
-        # Runtime imports
-        from tools.core.models import Success, Failure
-
-        results = []
-
-        for order in orders:
-            try:
-                execution_result = self.submit_order(order)
-                results.append(Success(execution_result))
-            except OrderExecutionError as e:
-                results.append(Failure(e))
-            except Exception as e:
-                # Wrap unexpected errors
-                results.append(Failure(OrderExecutionError(f"Unexpected error: {e}")))
-
-        logger.info(
-            f"Batch submission complete: "
-            f"{sum(1 for r in results if r.is_ok())}/{len(results)} successful"
-        )
-
-        return results
+        # Delegate to ExecutionEngine
+        return self.engine.submit_orders(orders)
 
     def get_order_status(self, order_id: str, symbol: str) -> Dict:
         """
@@ -499,20 +470,13 @@ class BinanceExecutor(BaseExecutor):
         """
         Get current account balances.
 
+        DEPRECATED: This method now delegates to BinanceExchange.
+
         Returns:
             Dict mapping asset symbols to available balances
         """
-        try:
-            account_info = self.client.get_account()
-            balances = {}
-            for balance in account_info["balances"]:
-                asset = balance["asset"]
-                free = float(balance["free"])
-                if free > 0:  # Only include non-zero balances
-                    balances[asset] = free
-            return balances
-        except BinanceAPIException as e:
-            raise ExchangeAPIError(f"Failed to get account balance: {e}") from e
+        # Delegate to exchange
+        return self.exchange.get_account_balance()
 
     def get_positions(self) -> Dict[str, Dict]:
         """
@@ -568,19 +532,22 @@ class BinanceExecutor(BaseExecutor):
         """
         Get SymbolInfo from cache or fetch from exchange.
 
+        DEPRECATED: Now delegates to BinanceExchange.
+
         Args:
             symbol: Trading symbol
 
         Returns:
             SymbolInfo object with exact exchange constraints
         """
-        if symbol not in self._symbol_info_cache:
-            self._symbol_info_cache[symbol] = self._fetch_symbol_info(symbol)
-        return self._symbol_info_cache[symbol]
+        # Delegate to exchange (which has its own cache)
+        return self.exchange.get_symbol_info(symbol)
 
     def _fetch_symbol_info(self, symbol: str) -> SymbolInfo:
         """
         Fetch symbol information from Binance and create SymbolInfo object.
+
+        DEPRECATED: Now delegates to BinanceExchange.
 
         Args:
             symbol: Trading symbol
@@ -591,51 +558,14 @@ class BinanceExecutor(BaseExecutor):
         Raises:
             ExchangeAPIError: If API call fails
         """
-        try:
-            info = self.client.get_symbol_info(symbol)
-
-            # Extract filters
-            step_size = Decimal("0.00001")  # Default
-            min_qty = Decimal("0.00001")
-            max_qty = Decimal("9000")
-            tick_size = Decimal("0.01")
-            min_notional = Decimal("10.0")
-
-            for filter_data in info.get("filters", []):
-                if filter_data["filterType"] == "LOT_SIZE":
-                    step_size = Decimal(filter_data["stepSize"])
-                    min_qty = Decimal(filter_data["minQty"])
-                    max_qty = Decimal(filter_data["maxQty"])
-                elif filter_data["filterType"] == "PRICE_FILTER":
-                    tick_size = Decimal(filter_data["tickSize"])
-                elif filter_data["filterType"] == "MIN_NOTIONAL":
-                    min_notional = Decimal(filter_data.get("minNotional", "10.0"))
-
-            # Calculate precision from step_size
-            step_str = str(step_size)
-            if '.' in step_str:
-                precision = len(step_str.split('.')[-1].rstrip('0'))
-            else:
-                precision = 0
-
-            return SymbolInfo(
-                symbol=info["symbol"],
-                base_asset=info["baseAsset"],
-                quote_asset=info["quoteAsset"],
-                step_size=step_size,
-                min_qty=min_qty,
-                max_qty=max_qty,
-                tick_size=tick_size,
-                min_notional=min_notional,
-                precision=precision,
-            )
-
-        except BinanceAPIException as e:
-            raise ExchangeAPIError(f"Failed to get symbol info: {e}") from e
+        # Delegate to exchange
+        return self.exchange.get_symbol_info(symbol)
 
     def get_symbol_info(self, symbol: str) -> SymbolInfo:
         """
         Get trading rules and symbol information.
+
+        DEPRECATED: This method now delegates to BinanceExchange.
 
         Returns SymbolInfo object with exact exchange constraints.
         Results are cached to avoid repeated API calls.
@@ -651,4 +581,5 @@ class BinanceExecutor(BaseExecutor):
             >>> print(f"Step size: {info.step_size}")
             >>> print(f"Precision: {info.precision}")
         """
-        return self._get_or_cache_symbol_info(symbol)
+        # Delegate to exchange
+        return self.exchange.get_symbol_info(symbol)

@@ -9,21 +9,22 @@ The MarketDataProvider interface decouples strategies from specific data sources
 
 Example:
     >>> from tools.market_data import BinanceMarketDataProvider
-    >>> from tools.execution import BinanceExecutor
+    >>> from tools.execution import BinanceExchange
     >>>
-    >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
-    >>> provider = BinanceMarketDataProvider(executor)
+    >>> exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+    >>> provider = BinanceMarketDataProvider(exchange)
     >>> df = provider.get_ohlcv("BTCUSDT", interval="1h", limit=100)
 """
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Union
 
 import pandas as pd
 import polars as pl
 
 if TYPE_CHECKING:
-    from tools.execution import BinanceExecutor
+    from tools.execution.exchange.binance import BinanceExchange
+    from tools.execution.executors.binance_clean import BinanceExecutor
 
 
 class MarketDataProvider(ABC):
@@ -106,23 +107,37 @@ class BinanceMarketDataProvider(MarketDataProvider):
     """
     Market data provider backed by Binance API.
 
-    Wraps a BinanceExecutor to fetch historical kline data and converts
+    Uses BinanceExchange to fetch historical kline data and converts
     it to the standardized OHLCV format.
 
     Example:
-        >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
-        >>> provider = BinanceMarketDataProvider(executor)
+        >>> from tools.execution import BinanceExchange
+        >>> exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+        >>> provider = BinanceMarketDataProvider(exchange)
         >>> df = provider.get_ohlcv("BTCUSDT", interval="1h", limit=100)
+
+        Backward compatible with BinanceExecutor:
+        >>> from tools.execution import BinanceExecutor
+        >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
+        >>> provider = BinanceMarketDataProvider(executor)  # Uses executor.exchange internally
     """
 
-    def __init__(self, executor: "BinanceExecutor"):
+    def __init__(self, exchange: Union["BinanceExchange", "BinanceExecutor"]):
         """
-        Initialize provider with a BinanceExecutor.
+        Initialize provider with a BinanceExchange.
 
         Args:
-            executor: BinanceExecutor instance for API access
+            exchange: BinanceExchange instance for API access.
+                     Also accepts BinanceExecutor for backward compatibility
+                     (will use executor.exchange internally).
         """
-        self.executor = executor
+        # Handle backward compatibility: BinanceExecutor has .exchange attribute
+        if hasattr(exchange, 'exchange'):
+            # BinanceExecutor passed - extract the exchange
+            self.exchange = exchange.exchange
+        else:
+            # BinanceExchange passed directly
+            self.exchange = exchange
 
     def get_ohlcv(
         self,
@@ -145,7 +160,7 @@ class BinanceMarketDataProvider(MarketDataProvider):
             Exception: If API request fails
         """
         # Fetch klines from Binance
-        klines = self.executor.client.get_klines(
+        klines = self.exchange.client.get_klines(
             symbol=symbol,
             interval=interval,
             limit=limit,
