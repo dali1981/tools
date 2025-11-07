@@ -27,10 +27,12 @@ class FactorPipeline:
         indicators: List of indicators to compute as factors
 
     Example:
-        from tools.factors import FactorPipeline, S3Loader
+        from tools.factors import FactorPipeline
+        from tools.factors.loaders import S3Loader  # DEPRECATED
         from tools.indicators import Momentum
 
-        # Create pipeline
+        # DEPRECATED: S3Loader is deprecated, use DeltaLakeMarketDataProvider
+        # This example is kept for backward compatibility
         pipeline = FactorPipeline(
             data_loader=S3Loader(
                 table_path='s3://binance-data/warehouse/liquid_100_5m',
