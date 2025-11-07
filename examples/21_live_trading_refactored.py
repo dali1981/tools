@@ -231,6 +231,32 @@ def main():
                 logger.info(f"  Returns: {metrics.returns:.2f}%")
                 logger.info(f"  Orders: {metrics.orders_executed}/{metrics.orders_generated}")
 
+                # Log safety status
+                guard_stats = guard.get_stats()
+                proximity = guard.get_threshold_proximity()
+                logger.info("Safety status:")
+                logger.info(f"  Circuit breaker: {guard_stats['state'].upper()}")
+                logger.info(
+                    f"  Drawdown: {guard_stats['drawdown_pct']:.1f}% / "
+                    f"{guard.max_drawdown*100:.1f}% "
+                    f"({proximity['drawdown_pct']*100:.0f}% used)"
+                )
+                logger.info(
+                    f"  Consecutive losses: {guard_stats['consecutive_losses']} / "
+                    f"{guard.max_consecutive_losses}"
+                )
+                logger.info(
+                    f"  Trades this hour: {guard_stats['trades_last_hour']} / "
+                    f"{guard.max_trades_per_hour}"
+                )
+
+                # Warn if violations occurred
+                if guard_stats['violations'] > 0:
+                    logger.warning(f"⚠️  Total violations: {guard_stats['violations']}")
+                    if guard_stats['last_violation']:
+                        last = guard_stats['last_violation']
+                        logger.warning(f"   Last: {last['reason']} at {last['timestamp']}")
+
                 # Log to CSV
                 log_iteration_to_csv(csv_path, metrics)
 

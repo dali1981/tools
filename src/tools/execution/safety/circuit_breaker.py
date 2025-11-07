@@ -264,6 +264,31 @@ class SafetyGuard:
         if len(recent_day) >= self.max_trades_per_day:
             return False, f"Daily trade limit reached ({len(recent_day)}/{self.max_trades_per_day})"
 
+        # Threshold proximity warnings (warn at 80%)
+        current_drawdown = self.get_drawdown()
+        if current_drawdown > self.max_drawdown * 0.8 and current_drawdown < self.max_drawdown:
+            logger.warning(
+                f"⚠️  Drawdown approaching limit: {current_drawdown*100:.1f}% "
+                f"(max: {self.max_drawdown*100:.1f}%)"
+            )
+
+        if self.consecutive_losses >= self.max_consecutive_losses * 0.8 and self.consecutive_losses < self.max_consecutive_losses:
+            logger.warning(
+                f"⚠️  Consecutive losses approaching limit: {self.consecutive_losses} "
+                f"(max: {self.max_consecutive_losses})"
+            )
+
+        # Warn for trade rate limits (at 80% of limit)
+        if len(recent_hour) >= self.max_trades_per_hour * 0.8:
+            logger.warning(
+                f"⚠️  {symbol}: Hourly trade limit approaching: {len(recent_hour)}/{self.max_trades_per_hour}"
+            )
+
+        if len(recent_day) >= self.max_trades_per_day * 0.8:
+            logger.warning(
+                f"⚠️  {symbol}: Daily trade limit approaching: {len(recent_day)}/{self.max_trades_per_day}"
+            )
+
         return True, "OK"
 
     def record_trade(
@@ -431,6 +456,18 @@ class SafetyGuard:
         logger.critical(f"   Drawdown: {drawdown*100:.1f}%")
         logger.critical(f"   Consecutive losses: {self.consecutive_losses}")
 
+        # Log recent trade history that led to trigger
+        if self.trade_history:
+            logger.critical(f"   Recent trades leading to trigger:")
+            recent_trades = self.trade_history[-5:]  # Last 5 trades
+            for trade in recent_trades:
+                pnl_sign = "+" if trade.get("pnl", 0) > 0 else ""
+                logger.critical(
+                    f"     - {trade.get('timestamp', 'N/A')}: {trade.get('symbol', 'N/A')} "
+                    f"PnL={pnl_sign}${trade.get('pnl', 0):.2f} "
+                    f"Balance=${trade.get('balance', 0):.2f}"
+                )
+
     def manual_stop(self, reason: str = "Manual stop"):
         """Manually trigger circuit breaker."""
         self.state = CircuitBreakerState.MANUAL
@@ -533,6 +570,50 @@ class SafetyGuard:
     def get_violations(self) -> List[Dict]:
         """Get all safety violations."""
         return self.violations.copy()
+
+    def get_threshold_proximity(self) -> Dict[str, float]:
+        """
+        Get how close we are to each circuit breaker threshold.
+
+        Returns values from 0.0 (far from limit) to 1.0+ (at or exceeding limit).
+        Values > 0.8 indicate approaching danger zone.
+
+        Returns:
+            Dict mapping threshold name to proximity ratio:
+            - drawdown_pct: Current drawdown / max_drawdown
+            - consecutive_losses_pct: Current losses / max_consecutive_losses
+            - hourly_trades_pct: Trades last hour / max_trades_per_hour (per symbol avg)
+            - daily_trades_pct: Trades today / max_trades_per_day (per symbol avg)
+
+        Example:
+            >>> proximity = guard.get_threshold_proximity()
+            >>> if proximity["drawdown_pct"] > 0.8:
+            >>>     print("Warning: Approaching drawdown limit!")
+        """
+        # Calculate trade counts
+        now = datetime.now()
+        all_trades = []
+        for trades in self.symbol_trade_counts.values():
+            all_trades.extend(trades)
+
+        trades_last_hour = len([
+            ts for ts in all_trades if now - ts < timedelta(hours=1)
+        ])
+        trades_today = len([
+            ts for ts in all_trades if now - ts < timedelta(days=1)
+        ])
+
+        # Calculate number of active symbols (with any trades)
+        active_symbols = len([s for s in self.symbol_trade_counts.values() if s])
+        active_symbols = max(1, active_symbols)  # Avoid division by zero
+
+        # Calculate proximity ratios (0.0 = safe, 1.0 = at limit, >1.0 = exceeded)
+        return {
+            "drawdown_pct": self.get_drawdown() / self.max_drawdown if self.max_drawdown > 0 else 0.0,
+            "consecutive_losses_pct": self.consecutive_losses / self.max_consecutive_losses if self.max_consecutive_losses > 0 else 0.0,
+            "hourly_trades_pct": (trades_last_hour / active_symbols) / self.max_trades_per_hour if self.max_trades_per_hour > 0 else 0.0,
+            "daily_trades_pct": (trades_today / active_symbols) / self.max_trades_per_day if self.max_trades_per_day > 0 else 0.0,
+        }
 
 
 class ConnectionMonitor:

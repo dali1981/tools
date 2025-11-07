@@ -180,6 +180,14 @@ class TradingSession:
         )
         logger.info(f"Generated {len(orders)} orders")
 
+        # Log SafetyGuard metrics before order execution
+        guard_stats = guard.get_stats()
+        logger.info("SafetyGuard status:")
+        logger.info(f"  - State: {guard_stats['state'].upper()}")
+        logger.info(f"  - Drawdown: {guard_stats['drawdown_pct']:.1f}%")
+        logger.info(f"  - Consecutive losses: {guard_stats['consecutive_losses']}")
+        logger.info(f"  - Trades (hour/day): {guard_stats['trades_last_hour']}/{guard_stats['trades_today']}")
+
         # Step 6: Execute orders
         orders_executed = 0
         orders_failed = 0
@@ -260,5 +268,13 @@ class TradingSession:
             f"returns={metrics.returns:.2f}%, "
             f"orders={orders_executed}/{len(orders)}"
         )
+
+        # Warn if approaching circuit breaker thresholds
+        proximity = guard.get_threshold_proximity()
+        approaching_thresholds = {k: v for k, v in proximity.items() if v > 0.8}
+        if approaching_thresholds:
+            logger.warning("⚠️  Circuit breaker thresholds approaching:")
+            for threshold_name, proximity_pct in approaching_thresholds.items():
+                logger.warning(f"  - {threshold_name}: {proximity_pct*100:.0f}% used")
 
         return metrics
