@@ -11,7 +11,7 @@ from ..core.types import RebalanceFrequency
 from ..exceptions import BacktestError
 from ...indicators.engines import EngineFactory
 from ...indicators.engines.base import ComputeEngine
-from .cost_models import TransactionCostModel, Order, MarketState
+from tools.trading_cost import TransactionCostModel, Order, MarketState
 
 
 class PortfolioBacktest:
@@ -71,7 +71,7 @@ class PortfolioBacktest:
             self.transaction_cost_bps = None  # Deprecated when cost_model is used
         elif transaction_cost_bps is not None:
             # Legacy mode: create ConstantSpread model
-            from .cost_models import ConstantSpread
+            from tools.trading_cost import ConstantSpread
             self.cost_model = TransactionCostModel(spread=ConstantSpread(transaction_cost_bps))
             self.transaction_cost_bps = transaction_cost_bps  # Keep for backward compat
         else:

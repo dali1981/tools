@@ -30,6 +30,19 @@ from .exceptions import (
     BacktestError,
 )
 
+# Re-export trading_cost for backward compatibility (deprecated)
+import warnings
+from tools import trading_cost
+
+def _deprecated_cost_models_import():
+    """Provide backward compatibility for cost_models imports."""
+    warnings.warn(
+        "Importing from tools.factors.portfolio.cost_models is deprecated. "
+        "Use 'from tools.trading_cost import ...' instead.",
+        DeprecationWarning,
+        stacklevel=3
+    )
+
 __all__ = [
     # Core types
     "DataLoader",
