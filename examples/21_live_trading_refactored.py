@@ -208,12 +208,14 @@ def main():
         initial_balance=INITIAL_CAPITAL,
         max_drawdown=0.20,
         max_trades_per_hour=20,
+        min_balance_threshold=5.0,  # Allow trading down to $5 (testnet)
         drawdown_from_peak=False,
         restore_state=not FRESH_START_MODE,  # Fresh start for testnet
     )
 
     logger.info("✓ SafetyGuard initialized:")
     logger.info(f"  - Initial balance: ${INITIAL_CAPITAL:,.2f}")
+    logger.info(f"  - Min balance threshold: $5.00")
     logger.info(f"  - Max drawdown: 20%")
     logger.info(f"  - Fresh start mode: {'ON' if FRESH_START_MODE else 'OFF'}")
     logger.info(f"  - State: {guard.get_state().value}")
