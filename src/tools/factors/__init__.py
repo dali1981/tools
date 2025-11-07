@@ -1,8 +1,26 @@
 """
-Multi-asset factor analysis and portfolio backtesting.
+Multi-asset factor analysis and portfolio backtesting (RESEARCH/LEGACY).
+
+⚠️ NOTICE: This module is maintained for backward compatibility with existing
+research notebooks and examples. For production use, prefer:
+
+- Data loading: tools.market_data.DeltaLakeMarketDataProvider
+- Cost models: tools.trading_cost
+- Live metrics: tools.metrics.portfolio.PortfolioMetrics
+- Factor weights: tools.factors.portfolio.PortfolioConstructor (KEEP)
+
+Active components (still recommended):
+- PortfolioConstructor: Strategy signals → Portfolio weights
+- WeightsCalculator: Cross-sectional standardization
+- PortfolioBacktest: Backtest with transaction costs
+- PerformanceMetrics: Comprehensive backtest metrics
+
+Deprecated components (use alternatives above):
+- S3Loader → tools.market_data.DeltaLakeMarketDataProvider
+- config → Use environment variables
+- cost_models → tools.trading_cost
 
 This module provides tools for:
-- Loading multi-asset data from S3/MinIO
 - Computing cross-sectional factors (indicators)
 - Ranking assets and constructing portfolios
 - Backtesting factor-based strategies
