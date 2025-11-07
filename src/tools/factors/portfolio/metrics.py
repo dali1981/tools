@@ -1,5 +1,14 @@
 """
-Performance metrics and attribution analysis for portfolios.
+Performance metrics and attribution analysis for BACKTESTING/RESEARCH.
+
+This module provides comprehensive metrics for portfolio backtests including:
+- Risk-adjusted returns (Sharpe, Sortino, Calmar)
+- Drawdown analysis
+- Transaction cost analysis and efficiency metrics
+- Gross vs net performance attribution
+- Volume analysis
+
+For simple live trading metrics, use tools.metrics.portfolio.PortfolioMetrics instead.
 """
 from typing import Dict, List, Optional
 import polars as pl

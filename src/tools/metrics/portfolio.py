@@ -1,5 +1,9 @@
 """
-Portfolio metrics computation.
+Portfolio metrics computation for LIVE TRADING.
+
+This module provides simple, fast metrics for live portfolio tracking.
+For comprehensive backtesting metrics (Sharpe, Sortino, cost analysis, etc.),
+use tools.factors.portfolio.PerformanceMetrics instead.
 
 Separates computation logic from data models and state tracking.
 """
