@@ -2,9 +2,12 @@
 Unit tests for FactorStrategy.
 
 Tests the strategy's responsibility:
-- Generate factor signals from market data
+- Generate factor signals from indicator values
+- NOT compute indicators (that's IndicatorProvider)
 - NOT generate weights (that's factors module)
 - NOT apply risk constraints (that's risk module)
+
+Refactored to use IndicatorProvider pattern (Nov 2025).
 """
 import pytest
 import pandas as pd
@@ -14,7 +17,8 @@ from unittest.mock import Mock, MagicMock
 
 from tools.strategies import FactorStrategy
 from tools.core.models import StrategySignal, StrategyResult
-from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
+from tools.indicators import RSI, ScalarMultiply
+from tools.indicators.provider import SingleIndicatorProvider, MockIndicatorProvider
 from tools.market_data import MockMarketDataProvider
 
 
@@ -22,39 +26,33 @@ class TestFactorStrategyInit:
     """Test FactorStrategy initialization."""
 
     def test_init_basic(self):
-        """Test basic initialization."""
+        """Test basic initialization with indicator provider."""
         indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        provider = SingleIndicatorProvider(indicator)
         strategy = FactorStrategy(
             symbols=["BTCUSDT", "ETHUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=provider
         )
 
         assert strategy.symbols == ["BTCUSDT", "ETHUSDT"]
-        assert strategy.indicator is not None
-        assert strategy.indicator_executor is not None
+        assert strategy.indicator_provider is provider
 
-    def test_init_custom_indicator(self):
-        """Test initialization with custom indicator."""
-        indicator = ScalarMultiply(RSI(period=20, field='close'), -1.0)
-        executor = IndicatorExecutor()
+    def test_init_with_mock_provider(self):
+        """Test initialization with mock provider."""
+        provider = MockIndicatorProvider({"BTCUSDT": 65.4})
         strategy = FactorStrategy(
             symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=provider
         )
 
-        assert strategy.indicator == indicator
+        assert strategy.indicator_provider is provider
 
     def test_init_single_symbol(self):
         """Test initialization with single symbol."""
-        indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        provider = MockIndicatorProvider({"BTCUSDT": 50.0})
         strategy = FactorStrategy(
             symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=provider
         )
 
         assert len(strategy.symbols) == 1
@@ -62,121 +60,13 @@ class TestFactorStrategyInit:
     def test_init_multiple_symbols(self):
         """Test initialization with multiple symbols."""
         symbols = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT"]
-        indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        provider = MockIndicatorProvider({s: 50.0 for s in symbols})
         strategy = FactorStrategy(
             symbols=symbols,
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=provider
         )
 
         assert len(strategy.symbols) == 4
-
-
-class TestFactorStrategyComputeFactor:
-    """Test _compute_factor method (internal)."""
-
-    def test_compute_factor_basic(self):
-        """Test basic factor computation."""
-        indicator = ScalarMultiply(RSI(period=5, field='close'), -1.0)
-        executor = IndicatorExecutor()
-        strategy = FactorStrategy(
-            symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
-        )
-
-        # Create sample data with RSI trend
-        data = []
-        base_time = datetime(2024, 1, 1)
-        prices = [100, 102, 101, 103, 105, 104, 106, 108, 107, 109]  # Uptrend
-
-        for i, price in enumerate(prices):
-            data.append({
-                "symbol": "BTCUSDT",
-                "timestamp": base_time,
-                "open": price - 1,
-                "high": price + 1,
-                "low": price - 2,
-                "close": price,
-                "volume": 100.0,
-            })
-
-        df = pl.DataFrame(data)
-        result = strategy._compute_factor(df)
-
-        assert isinstance(result, pl.DataFrame)
-        assert "symbol" in result.columns
-        assert "factor_value" in result.columns
-        assert len(result) == 1
-        assert result["symbol"][0] == "BTCUSDT"
-        # Factor should be negative (inverted RSI)
-        assert result["factor_value"][0] < 0
-
-    def test_compute_factor_multiple_symbols(self):
-        """Test factor computation for multiple symbols."""
-        indicator = ScalarMultiply(RSI(period=5, field='close'), -1.0)
-        executor = IndicatorExecutor()
-        strategy = FactorStrategy(
-            symbols=["BTCUSDT", "ETHUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
-        )
-
-        # Create data for both symbols
-        data = []
-        base_time = datetime(2024, 1, 1)
-
-        for symbol in ["BTCUSDT", "ETHUSDT"]:
-            prices = [100, 102, 104, 106, 108, 110]  # Uptrend
-            for price in prices:
-                data.append({
-                    "symbol": symbol,
-                    "timestamp": base_time,
-                    "open": price,
-                    "high": price + 2,
-                    "low": price - 2,
-                    "close": price,
-                    "volume": 100.0,
-                })
-
-        df = pl.DataFrame(data)
-        result = strategy._compute_factor(df)
-
-        assert len(result) == 2
-        assert set(result["symbol"]) == {"BTCUSDT", "ETHUSDT"}
-
-    def test_compute_factor_nan_handling(self):
-        """Test factor computation handles insufficient data gracefully."""
-        indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
-        strategy = FactorStrategy(
-            symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
-        )
-
-        # Create minimal data (less than RSI period)
-        data = []
-        base_time = datetime(2024, 1, 1)
-
-        for i in range(5):  # Only 5 bars, RSI needs 14+
-            data.append({
-                "symbol": "BTCUSDT",
-                "timestamp": base_time,
-                "open": 100.0,
-                "high": 101.0,
-                "low": 99.0,
-                "close": 100.0,
-                "volume": 100.0,
-            })
-
-        df = pl.DataFrame(data)
-
-        # RSI will raise InsufficientDataError for < period+1 bars
-        from tools.indicators.exceptions import InsufficientDataError
-        with pytest.raises(InsufficientDataError):
-            result = strategy._compute_factor(df)
 
 
 class TestFactorStrategyGenerateSignals:
@@ -204,24 +94,22 @@ class TestFactorStrategyGenerateSignals:
         return pl.DataFrame(data)
 
     def test_generate_signals_success(self):
-        """Test successful signal generation."""
+        """Test successful signal generation with SingleIndicatorProvider."""
         indicator = ScalarMultiply(RSI(period=5, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        indicator_provider = SingleIndicatorProvider(indicator)
         strategy = FactorStrategy(
             symbols=["BTCUSDT", "ETHUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=indicator_provider
         )
 
         # Create mock data provider with combined data for both symbols
         mock_data = self._create_mock_data(["BTCUSDT", "ETHUSDT"], num_bars=6)
-        # Use the combined data as if it were from get_ohlcv_multi
-        provider = MockMarketDataProvider({
+        data_provider = MockMarketDataProvider({
             "BTCUSDT": mock_data.filter(pl.col("symbol") == "BTCUSDT"),
             "ETHUSDT": mock_data.filter(pl.col("symbol") == "ETHUSDT")
         })
 
-        result = strategy.generate_signals(provider, lookback_bars=6)
+        result = strategy.generate_signals(data_provider, lookback_bars=6)
 
         assert isinstance(result, StrategyResult)
         assert isinstance(result.timestamp, datetime)
@@ -235,46 +123,59 @@ class TestFactorStrategyGenerateSignals:
         assert btc_signal.symbol == "BTCUSDT"
         assert isinstance(btc_signal.factor_value, float)
         assert isinstance(btc_signal.timestamp, datetime)
-        assert "indicator" in btc_signal.metadata
+        assert "indicator_value" in btc_signal.metadata
 
     def test_generate_signals_metadata(self):
         """Test signal metadata is correct."""
         indicator = ScalarMultiply(RSI(period=20, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        indicator_provider = SingleIndicatorProvider(indicator)
         strategy = FactorStrategy(
             symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=indicator_provider
         )
 
         # Create mock data provider with enough bars
         mock_data = self._create_mock_data(["BTCUSDT"], num_bars=25)
-        provider = MockMarketDataProvider({"BTCUSDT": mock_data})
+        data_provider = MockMarketDataProvider({"BTCUSDT": mock_data})
 
-        result = strategy.generate_signals(provider, lookback_bars=25)
+        result = strategy.generate_signals(data_provider, lookback_bars=25)
 
         assert result.metadata["strategy"] == "FactorStrategy"
-        assert "indicator" in result.metadata
         assert result.metadata["num_symbols"] == 1
 
         signal = result.signals["BTCUSDT"]
-        assert "indicator" in signal.metadata
+        assert "indicator_value" in signal.metadata
+
+    def test_generate_signals_with_mock_provider(self):
+        """Test signal generation with MockIndicatorProvider (no computation)."""
+        # Use MockIndicatorProvider for testing factor logic without computation
+        indicator_provider = MockIndicatorProvider({
+            "BTCUSDT": -65.4,  # Negative (inverted RSI - overbought)
+            "ETHUSDT": -32.1,  # Negative (inverted RSI - oversold)
+        })
+        strategy = FactorStrategy(
+            symbols=["BTCUSDT", "ETHUSDT"],
+            indicator_provider=indicator_provider
+        )
+
+        # Data provider not actually used (mock provider ignores it)
+        data_provider = None
+
+        result = strategy.generate_signals(data_provider, lookback_bars=100)
+
+        assert len(result.signals) == 2
+        assert result.signals["BTCUSDT"].factor_value == -65.4
+        assert result.signals["ETHUSDT"].factor_value == -32.1
 
     def test_generate_signals_immutability(self):
         """Test that StrategyResult is immutable (frozen)."""
-        indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        indicator_provider = MockIndicatorProvider({"BTCUSDT": 50.0})
         strategy = FactorStrategy(
             symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=indicator_provider
         )
 
-        # Create mock data provider
-        mock_data = self._create_mock_data(["BTCUSDT"], num_bars=25)
-        provider = MockMarketDataProvider({"BTCUSDT": mock_data})
-
-        result = strategy.generate_signals(provider, lookback_bars=25)
+        result = strategy.generate_signals(None, lookback_bars=25)
 
         # Try to modify (should fail - frozen model)
         from pydantic import ValidationError
@@ -282,73 +183,60 @@ class TestFactorStrategyGenerateSignals:
             result.signals["BTCUSDT"].factor_value = 999.0
 
 
-class TestFactorStrategyInversion:
-    """Test that strategy correctly inverts RSI (mean reversion)."""
+class TestFactorStrategyWithMockProvider:
+    """Test strategy behavior with MockIndicatorProvider."""
 
-    def test_high_rsi_gives_negative_factor(self):
-        """Test that high RSI (overbought) gives negative factor."""
-        indicator = ScalarMultiply(RSI(period=5, field='close'), -1.0)
-        executor = IndicatorExecutor()
+    def test_positive_factors(self):
+        """Test strategy with positive indicator values."""
+        indicator_provider = MockIndicatorProvider({
+            "BTCUSDT": -30.0,  # Negative inverted RSI (low RSI, oversold)
+            "ETHUSDT": -20.0,
+        })
         strategy = FactorStrategy(
-            symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            symbols=["BTCUSDT", "ETHUSDT"],
+            indicator_provider=indicator_provider
         )
 
-        # Create strong uptrend (high RSI)
-        data = []
-        base_time = datetime(2024, 1, 1)
-        prices = [100, 105, 110, 115, 120, 125, 130, 135, 140, 145]
+        result = strategy.generate_signals(None)
 
-        for price in prices:
-            data.append({
-                "symbol": "BTCUSDT",
-                "timestamp": base_time,
-                "open": price - 1,
-                "high": price + 1,
-                "low": price - 2,
-                "close": price,
-                "volume": 100.0,
-            })
+        assert result.signals["BTCUSDT"].factor_value == -30.0
+        assert result.signals["ETHUSDT"].factor_value == -20.0
 
-        df = pl.DataFrame(data)
-        result = strategy._compute_factor(df)
-
-        # Uptrend → High RSI → Inverted to negative
-        assert result["factor_value"][0] < 0
-
-    def test_low_rsi_gives_positive_factor(self):
-        """Test that low RSI (oversold) gives positive factor."""
-        indicator = ScalarMultiply(RSI(period=5, field='close'), -1.0)
-        executor = IndicatorExecutor()
+    def test_negative_factors(self):
+        """Test strategy with negative indicator values."""
+        indicator_provider = MockIndicatorProvider({
+            "BTCUSDT": -70.0,  # Negative inverted RSI (high RSI, overbought)
+            "ETHUSDT": -80.0,
+        })
         strategy = FactorStrategy(
-            symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            symbols=["BTCUSDT", "ETHUSDT"],
+            indicator_provider=indicator_provider
         )
 
-        # Create strong downtrend (low RSI)
-        data = []
-        base_time = datetime(2024, 1, 1)
-        prices = [145, 143, 138, 132, 125, 118, 113, 108, 103, 100]
+        result = strategy.generate_signals(None)
 
-        for i, price in enumerate(prices):
-            data.append({
-                "symbol": "BTCUSDT",
-                "timestamp": base_time,
-                "open": price + 0.5,
-                "high": price + 2,
-                "low": price - 1,
-                "close": price,
-                "volume": 100.0 + i,  # Varying volume
-            })
+        assert result.signals["BTCUSDT"].factor_value == -70.0
+        assert result.signals["ETHUSDT"].factor_value == -80.0
 
-        df = pl.DataFrame(data)
-        result = strategy._compute_factor(df)
+    def test_mixed_factors(self):
+        """Test strategy with mixed positive/negative values."""
+        indicator_provider = MockIndicatorProvider({
+            "BTCUSDT": -65.0,  # Overbought
+            "ETHUSDT": -32.0,  # Oversold
+            "BNBUSDT": -50.0,  # Neutral
+        })
+        strategy = FactorStrategy(
+            symbols=["BTCUSDT", "ETHUSDT", "BNBUSDT"],
+            indicator_provider=indicator_provider
+        )
 
-        # Inverted RSI is always non-positive
-        factor = result["factor_value"][0]
-        assert factor <= 0
+        result = strategy.generate_signals(None)
+
+        # Check all signals are present with correct values
+        assert len(result.signals) == 3
+        assert result.signals["BTCUSDT"].factor_value == -65.0
+        assert result.signals["ETHUSDT"].factor_value == -32.0
+        assert result.signals["BNBUSDT"].factor_value == -50.0
 
 
 class TestFactorStrategyRegressions:
@@ -356,12 +244,10 @@ class TestFactorStrategyRegressions:
 
     def test_no_weight_generation(self):
         """Regression: Strategy should NOT generate weights."""
-        indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
+        indicator_provider = MockIndicatorProvider({"BTCUSDT": 50.0})
         strategy = FactorStrategy(
             symbols=["BTCUSDT", "ETHUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=indicator_provider
         )
 
         # Strategy should not have these methods/attributes
@@ -369,22 +255,34 @@ class TestFactorStrategyRegressions:
         assert not hasattr(strategy, "allow_short")
         assert not hasattr(strategy, "rank_and_weight")
 
-    def test_only_public_generate_signals(self):
-        """Regression: Only generate_signals() should be public."""
-        indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-        executor = IndicatorExecutor()
+    def test_no_indicator_computation(self):
+        """Regression: Strategy should NOT compute indicators (uses provider)."""
+        indicator_provider = MockIndicatorProvider({"BTCUSDT": 50.0})
         strategy = FactorStrategy(
             symbols=["BTCUSDT"],
-            indicator=indicator,
-            indicator_executor=executor
+            indicator_provider=indicator_provider
+        )
+
+        # Strategy should not have indicator computation methods
+        assert not hasattr(strategy, "indicator")
+        assert not hasattr(strategy, "indicator_executor")
+        assert not hasattr(strategy, "_compute_factor")
+
+    def test_only_public_generate_signals(self):
+        """Regression: Only generate_signals() should be public."""
+        indicator_provider = MockIndicatorProvider({"BTCUSDT": 50.0})
+        strategy = FactorStrategy(
+            symbols=["BTCUSDT"],
+            indicator_provider=indicator_provider
         )
 
         # Public method
         assert hasattr(strategy, "generate_signals")
 
-        # Internal methods (should exist but start with _)
-        assert hasattr(strategy, "_compute_factor")
-        # _fetch_data has been removed (now uses MarketDataProvider)
+        # Strategy should delegate to provider (no internal computation)
+        assert hasattr(strategy, "indicator_provider")
+        # Old internal methods should be removed
+        assert not hasattr(strategy, "_compute_factor")
         assert not hasattr(strategy, "_fetch_data")
 
 

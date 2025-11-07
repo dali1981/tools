@@ -27,7 +27,9 @@ uv run jupyter notebook examples/              # Launch notebook server
 ## Code Style & Conventions
 
 **Commit Messages:**
-- Do NOT mention "Claude" or "Claude Code" in commit messages
+- **DO NOT mention "Claude" or "Claude Code" in commit messages**
+- Do not add "Generated with Claude Code" footer
+- Do not add "Co-Authored-By: Claude" attribution
 - Use imperative mood: "Add feature" not "Added feature"
 - Keep messages concise and factual
 
@@ -94,8 +96,17 @@ The library follows a strict pipeline architecture where each module has isolate
 
 **tools.strategies**: Signal generation (factors only)
 - Public API: `generate_signals()` returns `StrategyResult`
-- Internal methods are private (`_fetch_data`, `_compute_factor`)
+- Uses `IndicatorProvider` for indicator computation (dependency injection)
+- Does NOT compute indicators internally (delegated to provider)
 - Does NOT generate weights, apply leverage, or filter shorts
+
+**tools.indicators.provider**: Indicator computation abstraction (NEW - Nov 2025)
+- `IndicatorProvider` (ABC): Interface for computing indicators across symbols
+- `SingleIndicatorProvider`: Computes single indicator for cross-section
+- `MockIndicatorProvider`: Returns pre-defined values for testing
+- Separates indicator computation from strategy logic
+- Enables testing strategies without computation
+- Follows the same Provider pattern as `MarketDataProvider`
 
 **tools.factors.portfolio**: Weight generation from factors
 - `PortfolioConstructor`: Cross-sectional ranking (top 50% long, bottom 50% short)
@@ -111,7 +122,8 @@ The library follows a strict pipeline architecture where each module has isolate
 - Reallocates capital when shorts are filtered
 
 **tools.execution**: Order execution only
-- `BinanceExecutor`: Exchange API interface
+- `BinanceExchange`: Exchange API interface
+- `ExecutionEngine`: Order submission engine
 - `SafetyGuard`: Circuit breakers and risk monitoring
 - `TradingSession`: Orchestrates complete pipeline
 - `OrderGenerator`: Converts weights to rebalancing orders
@@ -273,7 +285,11 @@ if result.get("status") == "FILLED":  # String comparison, no type safety
 **✅ Correct (typed objects with enums):**
 ```python
 from tools.core.models import MarketOrder, LimitOrder, OrderSide, OrderStatus
-from tools.execution import BinanceExecutor
+from tools.execution import BinanceExchange, ExecutionEngine
+
+# Initialize exchange and engine
+exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+engine = ExecutionEngine(exchange)
 
 # Create typed order
 order = MarketOrder(
@@ -283,7 +299,7 @@ order = MarketOrder(
 )
 
 # Submit order - returns typed ExecutionResult
-result = executor.submit_order(order)
+result = engine.submit_order(order)
 
 # Type-safe access with autocomplete
 if result.is_filled:  # Property, not string comparison
@@ -332,19 +348,15 @@ match order:
 
 **Batch Submission with Error Handling:**
 ```python
-from tools.core.models import Result, Success, Failure
-
 orders = [order1, order2, order3]
-results = executor.submit_orders(orders)
 
-# Check each result
-for i, result in enumerate(results):
-    if result.is_ok():
-        exec_result = result.unwrap()
-        print(f"✓ Order {i+1} filled: {exec_result.order_id}")
+# Submit each order individually
+for i, order in enumerate(orders):
+    result = engine.submit_order(order)
+    if result.is_filled:
+        print(f"✓ Order {i+1} filled: {result.order_id}")
     else:
-        error = result.error
-        print(f"✗ Order {i+1} failed: {error}")
+        print(f"✗ Order {i+1} failed: {result.status.value}")
 ```
 
 **Common Pitfalls:**
@@ -461,11 +473,11 @@ df = loader.load_delta_table("btcusdt_1h")
 
 **Binance Live/Testnet:**
 ```python
-from tools.execution import BinanceExecutor
+from tools.execution import BinanceExchange
 from tools.market_data import BinanceMarketDataProvider
 
-executor = BinanceExecutor(api_key=key, api_secret=secret, testnet=True)
-provider = BinanceMarketDataProvider(executor)
+exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+provider = BinanceMarketDataProvider(exchange)
 ```
 
 ## Strategy Refactoring (2025-11)
@@ -476,48 +488,56 @@ Strategies have been refactored to follow dependency injection and separation of
 
 1. **Strategy Base Class**: All strategies now inherit from `Strategy` (ABC)
 2. **MarketDataProvider Interface**: Data fetching is decoupled from strategies
-3. **Indicator Injection**: Indicators are passed to strategy constructors, not hardcoded
+3. **IndicatorProvider Pattern**: Indicator computation is separated from strategy logic (NEW)
 
-### Key Changes
+### Key Changes - IndicatorProvider Pattern (Nov 2025)
 
-**Before (OLD):**
+**Before (OLD - Direct indicator computation):**
 ```python
-# Strategies were tightly coupled to BinanceExecutor
-from tools.strategies import FactorStrategy
-
-strategy = FactorStrategy(symbols=["BTCUSDT"], rsi_period=14)
-result = strategy.generate_signals(executor, lookback_bars=100)
-```
-
-**After (NEW):**
-```python
-# Strategies use MarketDataProvider and injected indicators
+# Strategies computed indicators internally
 from tools.strategies import FactorStrategy
 from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
-from tools.market_data import BinanceMarketDataProvider
 
-# Create indicator (explicit composition)
 indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-indicator_executor = IndicatorExecutor()
+executor = IndicatorExecutor()
 
-# Create strategy with dependencies
 strategy = FactorStrategy(
     symbols=["BTCUSDT"],
     indicator=indicator,
-    indicator_executor=indicator_executor
+    indicator_executor=executor
+)
+```
+
+**After (NEW - IndicatorProvider):**
+```python
+# Strategies use IndicatorProvider for computation
+from tools.strategies import FactorStrategy
+from tools.indicators import RSI, ScalarMultiply
+from tools.indicators.provider import SingleIndicatorProvider
+
+# Create indicator provider
+indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
+indicator_provider = SingleIndicatorProvider(indicator)
+
+# Create strategy with provider (clean separation)
+strategy = FactorStrategy(
+    symbols=["BTCUSDT"],
+    indicator_provider=indicator_provider
 )
 
 # Generate signals using data provider
-provider = BinanceMarketDataProvider(executor)
-result = strategy.generate_signals(provider, lookback_bars=100, interval="1h")
+from tools.market_data import BinanceMarketDataProvider
+data_provider = BinanceMarketDataProvider(exchange)
+result = strategy.generate_signals(data_provider, lookback_bars=100, interval="1h")
 ```
 
 ### Benefits
 
-1. **Testability**: Use `MockMarketDataProvider` for unit tests (no API calls)
-2. **Flexibility**: Support multiple data sources (Binance, Delta Lake, CSV, etc.)
-3. **Composability**: Any indicator can be used, not just hardcoded RSI
-4. **Separation of Concerns**: Strategy doesn't know about exchange APIs
+1. **Separation of Concerns**: Indicator computation vs. factor logic are separate
+2. **Testability**: Use `MockIndicatorProvider` for testing factor logic without computation
+3. **Reusability**: Pre-compute indicators once, use in multiple strategies
+4. **Flexibility**: Swap computation implementations (single, batch, cached, remote)
+5. **Consistency**: Follows same Provider pattern as `MarketDataProvider`
 
 ### Creating Custom Strategies
 
@@ -570,26 +590,38 @@ session = TradingSession(strategy, risk_constraints)
 metrics = session.run_iteration(executor, portfolio, guard, iteration)
 ```
 
-### Testing with MockMarketDataProvider
+### Testing with MockIndicatorProvider
+
+The new IndicatorProvider pattern makes testing factor strategies much simpler:
 
 ```python
-import polars as pl
-from tools.market_data import MockMarketDataProvider
+from tools.indicators.provider import MockIndicatorProvider
+from tools.strategies import FactorStrategy
 
-# Create mock data
-mock_data = pl.DataFrame({
-    "symbol": ["BTCUSDT"] * 100,
-    "timestamp": pl.datetime_range(...),
-    "open": [50000.0] * 100,
-    "high": [51000.0] * 100,
-    "low": [49000.0] * 100,
-    "close": [50500.0] * 100,
-    "volume": [1000.0] * 100,
+# Test factor logic without any indicator computation
+indicator_provider = MockIndicatorProvider({
+    "BTCUSDT": -65.4,  # Negative inverted RSI (overbought)
+    "ETHUSDT": -32.1,  # Negative inverted RSI (oversold)
 })
 
-provider = MockMarketDataProvider({"BTCUSDT": mock_data})
-result = strategy.generate_signals(provider, lookback_bars=100)
+strategy = FactorStrategy(
+    symbols=["BTCUSDT", "ETHUSDT"],
+    indicator_provider=indicator_provider
+)
+
+# No data provider needed (mock ignores it)
+result = strategy.generate_signals(None, lookback_bars=100)
+
+# Verify factor logic
+assert result.signals["BTCUSDT"].factor_value == -65.4
+assert result.signals["ETHUSDT"].factor_value == -32.1
 ```
+
+**Why this is better:**
+- No need to create mock OHLCV data
+- No indicator computation overhead in tests
+- Test factor logic in complete isolation
+- Fast, deterministic unit tests
 
 ## Execution Module Refactoring (2025-11)
 
@@ -628,14 +660,18 @@ metrics = session.run_iteration(executor, portfolio, guard, iteration)
 **After (NEW):**
 ```python
 # Modules are properly separated
-from tools.execution import BinanceExecutor, SafetyGuard, TradingSession
+from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
 from tools.portfolio import PortfolioManager
 from tools.streaming import ConnectionMonitor
 from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
 
+# Initialize exchange and execution engine
+exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+engine = ExecutionEngine(exchange)
+
 # Initialize separate data services
-historical_data = BinanceMarketDataProvider(executor)
-price_service = BinanceMarketPriceService(executor)
+historical_data = BinanceMarketDataProvider(exchange)
+price_service = BinanceMarketPriceService(exchange)
 
 # TradingSession receives data dependencies
 session = TradingSession(
@@ -647,7 +683,7 @@ session = TradingSession(
 )
 
 # Session uses injected services
-metrics = session.run_iteration(executor, portfolio, guard, iteration)
+metrics = session.run_iteration(engine, portfolio, guard, iteration, exchange=exchange)
 ```
 
 ### Module Boundaries
@@ -671,7 +707,8 @@ metrics = session.run_iteration(executor, portfolio, guard, iteration)
 - **Clear separation**: Historical vs. live data have different interfaces
 
 **tools.execution** (Pure Execution):
-- `BinanceExecutor`: Exchange API interface (order submission only)
+- `BinanceExchange`: Exchange API interface
+- `ExecutionEngine`: Order submission engine
 - `SafetyGuard`: Circuit breakers and risk controls
 - `TradingSession`: Pipeline orchestration
 - `OrderGenerator`: Convert weights to orders
@@ -716,8 +753,8 @@ session = TradingSession(
 # NEW
 from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
 
-historical_data = BinanceMarketDataProvider(executor)
-price_service = BinanceMarketPriceService(executor)
+historical_data = BinanceMarketDataProvider(exchange)
+price_service = BinanceMarketPriceService(exchange)
 
 session = TradingSession(
     strategy=strategy,
@@ -746,17 +783,18 @@ session = TradingSession(strategy=strategy, risk_constraints=constraints)
 metrics = session.run_iteration(executor, portfolio, guard, iteration)
 
 # ===== NEW =====
-from tools.execution import BinanceExecutor, SafetyGuard, TradingSession
+from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
 from tools.portfolio import PortfolioManager
 from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
 
-executor = BinanceExecutor(api_key=key, api_secret=secret, testnet=True)
+exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
+engine = ExecutionEngine(exchange)
 portfolio = PortfolioManager(initial_balance=1000, symbols=["BTCUSDT"])
 guard = SafetyGuard(initial_balance=1000, max_drawdown=0.20)
 
 # Create data services
-historical_data = BinanceMarketDataProvider(executor)
-price_service = BinanceMarketPriceService(executor)
+historical_data = BinanceMarketDataProvider(exchange)
+price_service = BinanceMarketPriceService(exchange)
 
 session = TradingSession(
     strategy=strategy,
@@ -764,7 +802,7 @@ session = TradingSession(
     historical_data_provider=historical_data,
     price_service=price_service
 )
-metrics = session.run_iteration(executor, portfolio, guard, iteration)
+metrics = session.run_iteration(engine, portfolio, guard, iteration, exchange=exchange)
 ```
 
 ### Data Flow in Trading Loop
@@ -785,8 +823,8 @@ metrics = session.run_iteration(executor, portfolio, guard, iteration)
 5. OrderGenerator.generate_orders(weights, portfolio, prices, capital)
    → Create rebalancing orders
 
-6. BinanceExecutor.submit_order(order)
-   → Submit to exchange
+6. ExecutionEngine.submit_order(order)
+   → Submit to exchange via BinanceExchange
 
 7. PortfolioManager.record_trade(...)
    → Track position state

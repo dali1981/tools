@@ -27,10 +27,11 @@ from datetime import datetime
 from tools import setup_logging
 from tools.strategies import FactorStrategy
 from tools.core.models import RiskConstraints
-from tools.execution import BinanceExecutor, SafetyGuard, TradingSession
+from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
 from tools.portfolio import PortfolioManager
 from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
-from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
+from tools.indicators import RSI, ScalarMultiply
+from tools.indicators.provider import SingleIndicatorProvider
 
 
 # ============================================================================
@@ -38,7 +39,8 @@ from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
 # ============================================================================
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT"]
-INITIAL_CAPITAL = 1000.0
+# INITIAL_CAPITAL = 1000.0
+INITIAL_CAPITAL = 30.0
 REBALANCE_INTERVAL_SECONDS = 300  # 5 minutes
 RSI_PERIOD = 14
 
@@ -126,11 +128,13 @@ def main():
     # Initialize components
     logger.info("Initializing trading components...")
 
-    executor = BinanceExecutor(
+    exchange = BinanceExchange(
         api_key=api_key,
         api_secret=api_secret,
         testnet=True
     )
+
+    engine = ExecutionEngine(exchange)
 
     portfolio = PortfolioManager(
         initial_balance=INITIAL_CAPITAL,
@@ -144,14 +148,13 @@ def main():
         drawdown_from_peak=False,  # From initial, not peak
     )
 
-    # Create indicator (inverted RSI for mean reversion)
+    # Create indicator provider (inverted RSI for mean reversion)
     indicator = ScalarMultiply(RSI(period=RSI_PERIOD, field='close'), -1.0)
-    indicator_executor = IndicatorExecutor()
+    indicator_provider = SingleIndicatorProvider(indicator)
 
     strategy = FactorStrategy(
         symbols=SYMBOLS,
-        indicator=indicator,
-        indicator_executor=indicator_executor,
+        indicator_provider=indicator_provider,
     )
 
     risk_constraints = RiskConstraints(
@@ -162,8 +165,8 @@ def main():
     )
 
     # Initialize data services
-    historical_data = BinanceMarketDataProvider(executor)
-    price_service = BinanceMarketPriceService(executor)
+    historical_data = BinanceMarketDataProvider(exchange)
+    price_service = BinanceMarketPriceService(exchange)
 
     session = TradingSession(
         strategy=strategy,
@@ -174,7 +177,7 @@ def main():
     )
 
     logger.info("✓ Components initialized:")
-    logger.info(f"  - BinanceExecutor (testnet)")
+    logger.info(f"  - BinanceExchange (testnet)")
     logger.info(f"  - PortfolioManager (${INITIAL_CAPITAL:,.2f})")
     logger.info(f"  - SafetyGuard (20% drawdown, 20 trades/hr)")
     logger.info(f"  - FactorStrategy (RSI {RSI_PERIOD})")
@@ -196,10 +199,11 @@ def main():
             try:
                 # Run complete iteration via session
                 metrics = session.run_iteration(
-                    executor=executor,
+                    executor=engine,
                     portfolio=portfolio,
                     guard=guard,
                     iteration=iteration,
+                    exchange=exchange,
                 )
 
                 # Log summary

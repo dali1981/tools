@@ -48,6 +48,13 @@ from .engines import (
 # Executor
 from .executor import IndicatorExecutor
 
+# Providers
+from .provider import (
+    IndicatorProvider,
+    SingleIndicatorProvider,
+    MockIndicatorProvider,
+)
+
 # All indicators
 from .indicators import (
     # Trend
@@ -121,6 +128,10 @@ __all__ = [
     "EngineFactory",
     # Executor
     "IndicatorExecutor",
+    # Providers
+    "IndicatorProvider",
+    "SingleIndicatorProvider",
+    "MockIndicatorProvider",
     # Trend Indicators
     "SMA",
     "EMA",
