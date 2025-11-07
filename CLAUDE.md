@@ -33,6 +33,20 @@ uv run jupyter notebook examples/              # Launch notebook server
 - Use imperative mood: "Add feature" not "Added feature"
 - Keep messages concise and factual
 
+**Commit Workflow:**
+- **Commit files regularly as development advances**
+- Make atomic commits focused on specific logical changes
+- Commit after completing each meaningful unit of work (e.g., after implementing a feature, fixing a bug, or refactoring a module)
+- Do not wait until everything is done - commit incrementally
+- Always exclude generated files from commits:
+  - Database files (*.db, *.sqlite)
+  - CSV/data files (*.csv, *.parquet) unless they are test fixtures
+  - Python cache (__pycache__, *.pyc, *.pyo)
+  - Build artifacts (dist/, build/, *.egg-info/)
+  - IDE files (.vscode/, .idea/) unless needed for project setup
+- Use `git add <specific-files>` to stage only source code, tests, and documentation
+- Review staged changes with `git diff --staged` before committing
+
 **Code Organization:**
 - Use abstractions and keep code lean
 - Encapsulate concepts in classes with single responsibility
