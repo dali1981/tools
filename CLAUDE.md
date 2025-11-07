@@ -142,6 +142,12 @@ The library follows a strict pipeline architecture where each module has isolate
 - `TradingSession`: Orchestrates complete pipeline
 - `OrderGenerator`: Converts weights to rebalancing orders
 
+**tools.execution.utils**: Position liquidation and balance management (NEW - Nov 2025)
+- `liquidate_all_positions()`: Sell all positions to USDT (for strategy cleanup)
+- `ensure_usdt_balance()`: Verify/restore USDT before trading (handles stale positions)
+- `get_open_positions_from_exchange()`: Query exchange for actual balances
+- Use cases: Pre-run USDT verification, post-run cleanup, testnet liquidity management
+
 **tools.portfolio**: Portfolio state tracking (top-level module)
 - `PortfolioManager`: Multi-symbol position tracking and PnL
 - Records trades to SQLite database
@@ -489,6 +495,78 @@ metrics = session.run_iteration(executor, portfolio, guard, iteration)
 **Circuit Breaker Modes:**
 - `drawdown_from_peak=False` (default): Calculate from initial balance
 - `drawdown_from_peak=True`: Calculate from peak balance (more conservative)
+
+## Testnet Best Practices: USDT Management & Liquidation
+
+When running live trading strategies on testnet, follow these best practices to maintain liquidity:
+
+### Problem: USDT Depletion After Interrupted Runs
+
+**Symptom:** After multiple Ctrl+C interruptions, testnet account has insufficient USDT to start new strategy runs. All capital is locked in open positions (BTC, ETH, etc.).
+
+**Root Cause:** Positions opened during strategy runs remain open after interruption, depleting available USDT for next run.
+
+### Solution: Pre-Run Verification + Post-Run Liquidation
+
+**Pattern:**
+```python
+from tools.execution.utils import ensure_usdt_balance, liquidate_all_positions
+
+# 1. Pre-run: Ensure sufficient USDT
+try:
+    usdt_balance = ensure_usdt_balance(
+        exchange=exchange,
+        engine=engine,
+        initial_capital=INITIAL_CAPITAL,
+        symbols=SYMBOLS
+    )
+except ValueError as e:
+    logger.error(f"Insufficient USDT: {e}")
+    sys.exit(1)
+
+# 2. Trading loop with cleanup
+try:
+    while True:
+        # ... run strategy iterations ...
+        pass
+except KeyboardInterrupt:
+    logger.info("Shutdown requested")
+finally:
+    # 3. Post-run: Liquidate all positions to USDT
+    liquidate_all_positions(
+        portfolio=portfolio,
+        engine=engine,
+        price_service=price_service
+    )
+```
+
+### How It Works
+
+**Pre-Run (`ensure_usdt_balance`)**:
+1. Checks current USDT balance from exchange
+2. If insufficient (< initial_capital):
+   - Queries exchange for all open positions (stale from previous runs)
+   - Liquidates those positions (market sell orders)
+   - If still insufficient, sells BTC as fallback
+3. Validates final balance >= initial_capital
+4. Proceeds with trading or raises ValueError
+
+**Post-Run (`liquidate_all_positions`)**:
+1. Fetches current prices for all symbols
+2. For each position with quantity > 0:
+   - Creates MarketOrder(symbol, OrderSide.SELL, quantity)
+   - Submits order via ExecutionEngine
+   - Records trade in PortfolioManager (updates realized PnL)
+3. Returns execution results
+
+**Benefits:**
+- ✅ Handles stale positions from interrupted runs
+- ✅ Ensures sufficient USDT before trading starts
+- ✅ Cleans up positions on exit (Ctrl+C or normal)
+- ✅ Frees testnet liquidity for next run
+- ✅ Maintains proper realized PnL tracking
+
+**Example:** See `examples/21_live_trading_refactored.py` for complete implementation.
 
 ## Data Sources
 

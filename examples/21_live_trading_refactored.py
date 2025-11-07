@@ -28,6 +28,7 @@ from tools import setup_logging
 from tools.strategies import FactorStrategy
 from tools.core.models import RiskConstraints
 from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
+from tools.execution.utils import ensure_usdt_balance, liquidate_all_positions
 from tools.portfolio import PortfolioManager
 from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
 from tools.indicators import RSI, ScalarMultiply
@@ -185,10 +186,27 @@ def main():
     logger.info(f"  - MarketDataProvider (historical OHLCV)")
     logger.info(f"  - MarketPriceService (live prices)")
     logger.info(f"  - TradingSession (orchestrator)")
+
+    # Ensure sufficient USDT balance before trading
+    try:
+        usdt_balance = ensure_usdt_balance(
+            exchange=exchange,
+            engine=engine,
+            initial_capital=INITIAL_CAPITAL,
+            symbols=SYMBOLS
+        )
+        logger.info(f"✓ USDT balance ready: ${usdt_balance:,.2f}")
+    except ValueError as e:
+        logger.error(f"❌ ERROR: {e}")
+        logger.error("Please fund your testnet account and try again.")
+        sys.exit(1)
+
     logger.info("Press Ctrl+C to stop trading")
 
     # Main trading loop
     iteration = 0
+    liquidated = False  # Track if liquidation already occurred
+
     try:
         while True:
             iteration += 1
@@ -228,13 +246,32 @@ def main():
 
     except KeyboardInterrupt:
         logger.info("\n" + "="*70)
-        logger.info("SHUTDOWN REQUESTED")
+        logger.info("SHUTDOWN REQUESTED (Ctrl+C)")
         logger.info("="*70)
-        logger.info("Final statistics:")
+
+    finally:
+        # Liquidate all positions to USDT (on any exit)
+        if not liquidated:
+            try:
+                liquidate_all_positions(
+                    portfolio=portfolio,
+                    engine=engine,
+                    price_service=price_service
+                )
+                liquidated = True
+            except Exception as e:
+                logger.error(f"Error during liquidation: {e}")
+                logger.exception("Full traceback:")
+
+        # Display final statistics
+        logger.info("="*70)
+        logger.info("FINAL STATISTICS")
+        logger.info("="*70)
         logger.info(f"  Total iterations: {iteration}")
         logger.info(f"  Final value: ${portfolio.get_total_value():,.2f}")
         logger.info(f"  Total return: {portfolio.get_returns()*100:+.2f}%")
         logger.info(f"  Total trades: {portfolio.total_trades}")
+        logger.info("="*70)
         logger.info("Trading loop stopped gracefully")
 
 
