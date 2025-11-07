@@ -3,8 +3,8 @@ Market impact cost model implementations.
 """
 from typing import Dict
 
-from tools.factors.portfolio.cost_models.base import MarketImpactModel
-from tools.factors.portfolio.cost_models.types import MarketState
+from tools.trading_cost.base import MarketImpactModel
+from tools.trading_cost.types import MarketState
 
 
 class KyleLambdaImpact(MarketImpactModel):

@@ -1,8 +1,8 @@
 """
 Slippage cost model implementations.
 """
-from tools.factors.portfolio.cost_models.base import SlippageModel
-from tools.factors.portfolio.cost_models.types import MarketState
+from tools.trading_cost.base import SlippageModel
+from tools.trading_cost.types import MarketState
 
 
 class ConstantSlippage(SlippageModel):

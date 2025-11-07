@@ -26,9 +26,9 @@ This module provides tools for:
 - Backtesting factor-based strategies
 - Analyzing performance with comprehensive metrics
 """
-from .core import DataLoader, DataLoaderSpec, WeightingScheme, RankOrder, RebalanceFrequency
-from .loaders import S3Loader
-from .transforms import PivotTransform, RankTransform
+
+# Public API - Components actually used in examples and notebooks
+from .loaders import S3Loader  # Deprecated but kept for backward compat
 from .portfolio import (
     WeightsCalculator,
     PortfolioConstructor,
@@ -38,55 +38,26 @@ from .portfolio import (
 )
 from .pipeline import FactorPipeline
 from .utils import get_liquid_100_symbols
-from .exceptions import (
-    FactorError,
-    FactorValidationError,
-    DataLoadError,
-    TransformError,
-    WeightingError,
-    BacktestError,
-)
 
-# Re-export trading_cost for backward compatibility (deprecated)
-import warnings
-from tools import trading_cost
+# Re-export for notebooks that use these (keep minimal)
+from .transforms import PivotTransform, RankTransform
 
-def _deprecated_cost_models_import():
-    """Provide backward compatibility for cost_models imports."""
-    warnings.warn(
-        "Importing from tools.factors.portfolio.cost_models is deprecated. "
-        "Use 'from tools.trading_cost import ...' instead.",
-        DeprecationWarning,
-        stacklevel=3
-    )
+# Internal imports - not exported by default but available if needed
+# (core, exceptions are implementation details)
 
 __all__ = [
-    # Core types
-    "DataLoader",
-    "DataLoaderSpec",
-    "WeightingScheme",
-    "RankOrder",
-    "RebalanceFrequency",
-    # Data loading
-    "S3Loader",
-    # Transformations
-    "PivotTransform",
-    "RankTransform",
-    # Portfolio
-    "WeightsCalculator",
-    "PortfolioConstructor",
-    "PortfolioBacktest",
-    "PerformanceMetrics",
-    "PortfolioReturns",
-    # Pipeline
-    "FactorPipeline",
-    # Utilities
-    "get_liquid_100_symbols",
-    # Exceptions
-    "FactorError",
-    "FactorValidationError",
-    "DataLoadError",
-    "TransformError",
-    "WeightingError",
-    "BacktestError",
+    # ✅ Primary API - Recommended for production use
+    "PortfolioConstructor",      # Signals → Weights (cross-sectional ranking)
+    "WeightsCalculator",         # Cross-sectional standardization
+    "PortfolioBacktest",         # Backtest with transaction costs
+    "PerformanceMetrics",        # Comprehensive metrics (Sharpe, Sortino, etc.)
+    "PortfolioReturns",          # Returns calculation
+    # ⚠️ Deprecated/Legacy - Use alternatives
+    "S3Loader",                  # DEPRECATED: Use DeltaLakeMarketDataProvider
+    "FactorPipeline",            # LEGACY: Research tool only
+    # ✅ Utilities
+    "get_liquid_100_symbols",    # Symbol selection helper
+    # ✅ Transforms - Used in notebooks
+    "PivotTransform",            # Long → Wide format
+    "RankTransform",             # Cross-sectional ranking
 ]
