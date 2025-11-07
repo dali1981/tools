@@ -4,7 +4,11 @@ Abstract base class for order executors.
 Defines the interface that all executor implementations must follow.
 """
 from abc import ABC, abstractmethod
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tools.core.models import Order, ExecutionResult, Result
+    from tools.execution.core.exceptions import OrderExecutionError
 
 
 class BaseExecutor(ABC):
@@ -21,59 +25,50 @@ class BaseExecutor(ABC):
     """
 
     @abstractmethod
-    def submit_order(
-        self,
-        symbol: str,
-        side: str,  # "BUY" or "SELL"
-        quantity: float,
-        order_type: str = "MARKET",
-        price: Optional[float] = None,
-        **kwargs
-    ) -> Dict:
+    def submit_order(self, order: 'Order') -> 'ExecutionResult':
         """
         Submit a single order to the exchange.
 
         Args:
-            symbol: Trading symbol (e.g., "BTCUSDT")
-            side: Order side ("BUY" or "SELL")
-            quantity: Order quantity in base asset
-            order_type: Order type ("MARKET", "LIMIT", etc.)
-            price: Limit price (required for LIMIT orders)
-            **kwargs: Additional exchange-specific parameters
+            order: Typed Order object (MarketOrder, LimitOrder, StopLossOrder, etc.)
 
         Returns:
-            Dict with order result:
-            {
-                "order_id": str,
-                "symbol": str,
-                "side": str,
-                "quantity": float,
-                "price": float,
-                "status": str,
-                "filled_quantity": float,
-                "commission": float,
-                "timestamp": datetime,
-            }
+            ExecutionResult with order details and status
+
+        Raises:
+            OrderExecutionError: If order submission fails
+            InsufficientBalanceError: If account lacks funds
+            InvalidOrderError: If order parameters are invalid
+
+        Example:
+            >>> from tools.core.models import MarketOrder, OrderSide
+            >>> order = MarketOrder(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001)
+            >>> result = executor.submit_order(order)
+            >>> if result.is_filled:
+            ...     print(f"Filled at ${result.average_price:.2f}")
         """
         pass
 
     @abstractmethod
-    def submit_orders(self, orders: List[Dict]) -> List[Dict]:
+    def submit_orders(self, orders: List['Order']) -> List['Result']:
         """
         Submit multiple orders in batch.
 
         Args:
-            orders: List of order dicts, each containing:
-                {
-                    "symbol": str,
-                    "side": str,
-                    "quantity": float,
-                    "order_type": str,
-                    "price": float (optional),
-                }
+            orders: List of Order objects
 
         Returns:
-            List of order results (same format as submit_order)
+            List of Result objects - Success[ExecutionResult] or Failure[OrderExecutionError]
+            Each result can be checked individually for success/failure.
+
+        Example:
+            >>> results = executor.submit_orders([order1, order2, order3])
+            >>> for i, result in enumerate(results):
+            ...     if result.is_ok():
+            ...         exec_result = result.unwrap()
+            ...         print(f"Order {i+1} filled: {exec_result.order_id}")
+            ...     else:
+            ...         print(f"Order {i+1} failed: {result.error}")
         """
         pass
 

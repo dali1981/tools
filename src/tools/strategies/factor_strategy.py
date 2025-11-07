@@ -10,66 +10,81 @@ import pandas as pd
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
+from tools.indicators import Indicator, IndicatorExecutor
 from tools.core.models import StrategySignal, StrategyResult
+from tools.strategies.base import Strategy
 
 if TYPE_CHECKING:
-    from tools.execution import BinanceExecutor
+    from tools.market_data import MarketDataProvider
 
 
-class FactorStrategy:
+class FactorStrategy(Strategy):
     """
-    Cross-sectional factor strategy using inverted RSI.
+    Cross-sectional factor strategy using any indicator.
 
     Responsibility: Generate factor values for each symbol.
     NOT responsible for: Weights, leverage constraints, risk management.
 
     Strategy:
-    1. Fetch market data
-    2. Compute RSI(14) for each symbol
-    3. Invert RSI values (factor = -1 * RSI)
-    4. Return factor values as StrategyResult
-
-    This is a mean-reversion strategy:
-    - High RSI (overbought) → Low inverted RSI → Negative factor
-    - Low RSI (oversold) → High inverted RSI → Positive factor
+    1. Fetch market data from MarketDataProvider
+    2. Compute indicator for each symbol
+    3. Return factor values as StrategyResult
 
     Example:
-        >>> strategy = FactorStrategy(symbols=["BTCUSDT", "ETHUSDT"])
-        >>> result = strategy.generate_signals(executor, lookback_bars=100)
-        >>> # result.signals = {"BTCUSDT": StrategySignal(...), "ETHUSDT": StrategySignal(...)}
+        >>> from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
+        >>> from tools.market_data import BinanceMarketDataProvider
+        >>>
+        >>> # Create indicator: inverted RSI (mean-reversion)
+        >>> indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
+        >>> executor = IndicatorExecutor()
+        >>> strategy = FactorStrategy(
+        ...     symbols=["BTCUSDT", "ETHUSDT"],
+        ...     indicator=indicator,
+        ...     indicator_executor=executor
+        ... )
+        >>>
+        >>> # Generate signals
+        >>> provider = BinanceMarketDataProvider(binance_executor)
+        >>> result = strategy.generate_signals(provider, lookback_bars=100)
     """
 
     def __init__(
         self,
         symbols: list[str],
-        rsi_period: int = 14,
+        indicator: Indicator,
+        indicator_executor: IndicatorExecutor,
     ):
         """
         Initialize factor strategy.
 
         Args:
             symbols: List of trading symbols
-            rsi_period: RSI lookback period (default 14)
+            indicator: Indicator to compute factor values (e.g., RSI, MACD, custom composition)
+            indicator_executor: IndicatorExecutor instance for computing indicators
 
         Note:
             max_leverage and allow_short have been moved to risk module.
             Strategy only generates factors.
         """
-        self.symbols = symbols
-        self.rsi_period = rsi_period
+        self._symbols = symbols
+        self.indicator = indicator
+        self.indicator_executor = indicator_executor
 
-        # Create indicator: ScalarMultiply(RSI(14), -1.0)
-        self.indicator = ScalarMultiply(
-            RSI(period=rsi_period, field='close'),
-            -1.0
-        )
-        self.executor = IndicatorExecutor()
+    @property
+    def symbols(self) -> list[str]:
+        """
+        Return the list of symbols this strategy trades.
+
+        Returns:
+            List of trading symbols
+        """
+        return self._symbols
 
     def generate_signals(
         self,
-        data_source: 'BinanceExecutor',
-        lookback_bars: int = 100
+        data_provider: 'MarketDataProvider',
+        lookback_bars: int = 100,
+        interval: str = "1h",
     ) -> StrategyResult:
         """
         Generate strategy signals (factors) for all symbols.
@@ -78,21 +93,28 @@ class FactorStrategy:
         internal methods directly.
 
         Args:
-            data_source: Data source (BinanceExecutor for live trading)
+            data_provider: MarketDataProvider for fetching OHLCV data
             lookback_bars: Number of bars for indicator calculation
+            interval: Timeframe (e.g., "1h", "4h", "1d")
 
         Returns:
             StrategyResult with factor values for each symbol
 
         Example:
-            >>> result = strategy.generate_signals(executor)
+            >>> from tools.market_data import BinanceMarketDataProvider
+            >>> provider = BinanceMarketDataProvider(executor)
+            >>> result = strategy.generate_signals(provider, lookback_bars=100)
             >>> for symbol, signal in result.signals.items():
             ...     print(f"{symbol}: {signal.factor_value}")
         """
-        # Fetch data (internal)
-        df = self._fetch_data(data_source, lookback_bars)
+        # Fetch data using provider
+        df = data_provider.get_ohlcv_multi(
+            symbols=self.symbols,
+            interval=interval,
+            limit=lookback_bars,
+        )
 
-        # Compute factors (internal)
+        # Compute factors
         factors = self._compute_factor(df)
 
         # Build typed signals
@@ -104,7 +126,7 @@ class FactorStrategy:
                 factor_value=row['factor_value'],
                 timestamp=datetime.now(),
                 metadata={
-                    'rsi_period': self.rsi_period,
+                    'indicator': str(self.indicator),
                 }
             )
 
@@ -112,60 +134,15 @@ class FactorStrategy:
             timestamp=datetime.now(),
             signals=signals,
             metadata={
-                'strategy': 'RSI_mean_reversion',
-                'rsi_period': self.rsi_period,
+                'strategy': self.__class__.__name__,
+                'indicator': str(self.indicator),
                 'num_symbols': len(signals),
             }
         )
 
-    def _fetch_data(
-        self,
-        executor: 'BinanceExecutor',
-        lookback_bars: int = 100
-    ) -> pl.DataFrame:
-        """
-        Internal: Fetch market data from Binance.
-
-        Args:
-            executor: BinanceExecutor instance
-            lookback_bars: Number of 1h bars to fetch
-
-        Returns:
-            Polars DataFrame with OHLCV data for all symbols
-        """
-        data = []
-        for symbol in self.symbols:
-            try:
-                klines = executor.client.get_klines(
-                    symbol=symbol,
-                    interval="1h",
-                    limit=lookback_bars
-                )
-
-                for kline in klines:
-                    data.append({
-                        "symbol": symbol,
-                        "timestamp": pd.to_datetime(kline[0], unit='ms'),
-                        "open": float(kline[1]),
-                        "high": float(kline[2]),
-                        "low": float(kline[3]),
-                        "close": float(kline[4]),
-                        "volume": float(kline[5]),
-                    })
-
-            except Exception as e:
-                raise RuntimeError(f"Failed to fetch data for {symbol}: {e}")
-
-        if not data:
-            raise RuntimeError("No data fetched for any symbol")
-
-        return pl.DataFrame(data)
-
     def _compute_factor(self, df: pl.DataFrame) -> pl.DataFrame:
         """
         Internal: Compute factor values for each symbol.
-
-        Factor = -1 * RSI(period)
 
         Args:
             df: Market data (OHLCV) for all symbols
@@ -179,8 +156,8 @@ class FactorStrategy:
             symbol_df = df.filter(pl.col("symbol") == symbol).sort("timestamp")
             pd_df = symbol_df.to_pandas()
 
-            # Compute inverted RSI
-            result = self.executor.compute(self.indicator, pd_df)
+            # Compute indicator
+            result = self.indicator_executor.compute(self.indicator, pd_df)
 
             # Get latest factor value using validated output_field property
             latest_factor = result[self.indicator.output_field].iloc[-1]

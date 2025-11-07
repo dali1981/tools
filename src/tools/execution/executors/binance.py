@@ -1,10 +1,39 @@
 """
-Order execution manager for Binance testnet/live trading.
+⚠️  DEPRECATED: Legacy OrderExecutor class.
 
-Executes market orders and manages positions for algorithmic trading strategies.
+This file contains the old OrderExecutor implementation that mixed
+execution logic with strategy logic. It is kept for historical reference only.
+
+⚠️  DO NOT USE THIS CLASS ⚠️
+
+Use BinanceExecutor from binance_clean.py instead.
+
+This file will be removed in version 0.4.0.
+
+Migration Guide:
+================
+OLD:
+    from tools.execution.executors.binance import OrderExecutor
+    executor = OrderExecutor(api_key, api_secret)
+    result = executor.execute_action(symbol="BTCUSDT", action=1, price=67000, max_position_size=1000)
+
+NEW:
+    from tools.execution import BinanceExecutor
+    from tools.core.models import MarketOrder, OrderSide
+
+    executor = BinanceExecutor(api_key, api_secret, testnet=True)
+    order = MarketOrder(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001)
+    result = executor.submit_order(order)
+
+    # Result is now typed ExecutionResult, not Dict
+    if result.is_filled:
+        print(f"Filled at ${result.average_price:.2f}")
+
+See specs/REFACTORING_ORDER_SUBMISSION.md for complete migration guide.
 """
 
 import logging
+import warnings
 from typing import Dict, Optional, Tuple, Union
 from datetime import datetime
 
@@ -69,6 +98,15 @@ class OrderExecutor:
             commission_rate: Trading commission rate
             min_order_size: Minimum order size in USD
         """
+        # Emit deprecation warning
+        warnings.warn(
+            "OrderExecutor is deprecated and will be removed in v0.4.0. "
+            "Use BinanceExecutor from tools.execution instead. "
+            "See specs/REFACTORING_ORDER_SUBMISSION.md for migration guide.",
+            DeprecationWarning,
+            stacklevel=2
+        )
+
         if Client is None:
             raise ImportError(
                 "python-binance is required. Install with: uv add python-binance"

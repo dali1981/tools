@@ -6,10 +6,11 @@ Converts target weights to executable orders based on current positions.
 import logging
 from typing import List, Dict, TYPE_CHECKING
 
-from tools.core.models import PortfolioWeights, Order
+from ..core.types import OrderSide
 
 if TYPE_CHECKING:
-    from tools.execution.portfolio.manager import PortfolioManager
+    from tools.core.models import PortfolioWeights, Order, MarketOrder
+    from tools.portfolio import PortfolioManager
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +54,11 @@ class OrderGenerator:
 
     def generate_orders(
         self,
-        target_weights: PortfolioWeights,
+        target_weights: 'PortfolioWeights',
         portfolio: 'PortfolioManager',
         prices: Dict[str, float],
         total_capital: float,
-    ) -> List[Order]:
+    ) -> List['Order']:
         """
         Generate rebalancing orders from target weights.
 
@@ -90,6 +91,9 @@ class OrderGenerator:
                 BUY 0.040 BTCUSDT (delta: 0.0896 - 0.05)
                 BUY 1.143 ETHUSDT (delta: 1.1429 - 0.0)
         """
+        # Runtime imports to avoid circular dependency
+        from tools.core.models import MarketOrder
+
         orders = []
 
         for symbol, target_weight in target_weights.weights.items():
@@ -126,21 +130,19 @@ class OrderGenerator:
             rounded_quantity = round(abs(delta_quantity), self.quantity_precision)
 
             # Determine side
-            side = "BUY" if delta_quantity > 0 else "SELL"
+            side = OrderSide.BUY if delta_quantity > 0 else OrderSide.SELL
 
-            # Create typed Order
-            order = Order(
+            # Create typed MarketOrder
+            order = MarketOrder(
                 symbol=symbol,
                 side=side,
                 quantity=rounded_quantity,
-                price=None,  # Market order
-                order_type="MARKET",
             )
 
             orders.append(order)
 
             logger.info(
-                f"Generated order: {side} {rounded_quantity} {symbol} "
+                f"Generated order: {side.value} {rounded_quantity} {symbol} "
                 f"(current: {current_quantity:.3f}, target: {target_quantity:.3f})"
             )
 

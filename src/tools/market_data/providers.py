@@ -1,0 +1,293 @@
+"""
+Market Data Provider Interface
+
+This module provides abstractions for fetching historical OHLCV data from various sources.
+The MarketDataProvider interface decouples strategies from specific data sources, enabling:
+- Testing with mock data
+- Support for multiple backends (Binance, Delta Lake, CSV, etc.)
+- Clear separation between data fetching and signal generation
+
+Example:
+    >>> from tools.market_data import BinanceMarketDataProvider
+    >>> from tools.execution import BinanceExecutor
+    >>>
+    >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
+    >>> provider = BinanceMarketDataProvider(executor)
+    >>> df = provider.get_ohlcv("BTCUSDT", interval="1h", limit=100)
+"""
+
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+
+import pandas as pd
+import polars as pl
+
+if TYPE_CHECKING:
+    from tools.execution import BinanceExecutor
+
+
+class MarketDataProvider(ABC):
+    """
+    Abstract base class for market data providers.
+
+    All implementations must return standardized OHLCV data with columns:
+    - symbol: str
+    - timestamp: datetime
+    - open: float
+    - high: float
+    - low: float
+    - close: float
+    - volume: float
+    """
+
+    @abstractmethod
+    def get_ohlcv(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        limit: int = 100,
+    ) -> pl.DataFrame:
+        """
+        Fetch OHLCV data for a single symbol.
+
+        Args:
+            symbol: Trading symbol (e.g., "BTCUSDT")
+            interval: Timeframe (e.g., "1h", "4h", "1d")
+            limit: Number of bars to fetch
+
+        Returns:
+            Polars DataFrame with standardized OHLCV columns
+        """
+        pass
+
+    def get_ohlcv_multi(
+        self,
+        symbols: list[str],
+        interval: str = "1h",
+        limit: int = 100,
+    ) -> pl.DataFrame:
+        """
+        Fetch OHLCV data for multiple symbols.
+
+        Default implementation concatenates individual get_ohlcv() calls.
+        Subclasses can override for more efficient batch fetching.
+
+        Args:
+            symbols: List of trading symbols
+            interval: Timeframe (e.g., "1h", "4h", "1d")
+            limit: Number of bars to fetch per symbol
+
+        Returns:
+            Polars DataFrame with all symbols stacked
+        """
+        dfs = []
+        for symbol in symbols:
+            df = self.get_ohlcv(symbol, interval=interval, limit=limit)
+            dfs.append(df)
+
+        if not dfs:
+            # Return empty DataFrame with correct schema
+            return pl.DataFrame(
+                schema={
+                    "symbol": pl.Utf8,
+                    "timestamp": pl.Datetime,
+                    "open": pl.Float64,
+                    "high": pl.Float64,
+                    "low": pl.Float64,
+                    "close": pl.Float64,
+                    "volume": pl.Float64,
+                }
+            )
+
+        return pl.concat(dfs, how="vertical")
+
+
+class BinanceMarketDataProvider(MarketDataProvider):
+    """
+    Market data provider backed by Binance API.
+
+    Wraps a BinanceExecutor to fetch historical kline data and converts
+    it to the standardized OHLCV format.
+
+    Example:
+        >>> executor = BinanceExecutor(api_key=key, api_secret=secret)
+        >>> provider = BinanceMarketDataProvider(executor)
+        >>> df = provider.get_ohlcv("BTCUSDT", interval="1h", limit=100)
+    """
+
+    def __init__(self, executor: "BinanceExecutor"):
+        """
+        Initialize provider with a BinanceExecutor.
+
+        Args:
+            executor: BinanceExecutor instance for API access
+        """
+        self.executor = executor
+
+    def get_ohlcv(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        limit: int = 100,
+    ) -> pl.DataFrame:
+        """
+        Fetch OHLCV data from Binance API.
+
+        Args:
+            symbol: Trading symbol (e.g., "BTCUSDT")
+            interval: Binance interval (e.g., "1h", "4h", "1d")
+            limit: Number of bars to fetch (max 1000)
+
+        Returns:
+            Polars DataFrame with standardized OHLCV columns
+
+        Raises:
+            Exception: If API request fails
+        """
+        # Fetch klines from Binance
+        klines = self.executor.client.get_klines(
+            symbol=symbol,
+            interval=interval,
+            limit=limit,
+        )
+
+        # Convert to standardized format
+        data = []
+        for kline in klines:
+            data.append(
+                {
+                    "symbol": symbol,
+                    "timestamp": pd.to_datetime(kline[0], unit="ms"),
+                    "open": float(kline[1]),
+                    "high": float(kline[2]),
+                    "low": float(kline[3]),
+                    "close": float(kline[4]),
+                    "volume": float(kline[5]),
+                }
+            )
+
+        # Return as Polars DataFrame
+        return pl.DataFrame(data)
+
+
+class DeltaLakeMarketDataProvider(MarketDataProvider):
+    """
+    Market data provider backed by Delta Lake on S3/MinIO.
+
+    Example:
+        >>> from tools.factors.loaders import S3Loader
+        >>> loader = S3Loader(endpoint_url="http://localhost:9000", bucket="crypto-data")
+        >>> provider = DeltaLakeMarketDataProvider(loader)
+        >>> df = provider.get_ohlcv("BTCUSDT", interval="1h", limit=100)
+    """
+
+    def __init__(self, loader):
+        """
+        Initialize provider with an S3Loader.
+
+        Args:
+            loader: S3Loader instance for Delta Lake access
+        """
+        self.loader = loader
+
+    def get_ohlcv(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        limit: int = 100,
+    ) -> pl.DataFrame:
+        """
+        Fetch OHLCV data from Delta Lake.
+
+        Args:
+            symbol: Trading symbol (e.g., "BTCUSDT")
+            interval: Timeframe (e.g., "1h", "4h", "1d")
+            limit: Number of most recent bars to return
+
+        Returns:
+            Polars DataFrame with standardized OHLCV columns
+        """
+        # Load full table from Delta Lake
+        table_name = f"{symbol.lower()}_{interval}"
+        df = self.loader.load_delta_table(table_name)
+
+        # Ensure we have the required columns
+        if not all(
+            col in df.columns
+            for col in ["timestamp", "open", "high", "low", "close", "volume"]
+        ):
+            raise ValueError(
+                f"Delta table {table_name} missing required OHLCV columns"
+            )
+
+        # Add symbol column if not present
+        if "symbol" not in df.columns:
+            df = df.with_columns(pl.lit(symbol).alias("symbol"))
+
+        # Sort by timestamp and take most recent `limit` rows
+        df = df.sort("timestamp", descending=True).head(limit)
+
+        # Sort back to ascending order
+        df = df.sort("timestamp", descending=False)
+
+        # Select and order columns to match standard schema
+        return df.select(["symbol", "timestamp", "open", "high", "low", "close", "volume"])
+
+
+class MockMarketDataProvider(MarketDataProvider):
+    """
+    Mock market data provider for testing.
+
+    Returns pre-configured DataFrames without making any external calls.
+
+    Example:
+        >>> import polars as pl
+        >>> mock_data = pl.DataFrame({
+        ...     "symbol": ["BTCUSDT"] * 100,
+        ...     "timestamp": pl.datetime_range(...),
+        ...     "open": [50000.0] * 100,
+        ...     "high": [51000.0] * 100,
+        ...     "low": [49000.0] * 100,
+        ...     "close": [50500.0] * 100,
+        ...     "volume": [1000.0] * 100,
+        ... })
+        >>> provider = MockMarketDataProvider({"BTCUSDT": mock_data})
+        >>> df = provider.get_ohlcv("BTCUSDT")
+    """
+
+    def __init__(self, data: dict[str, pl.DataFrame]):
+        """
+        Initialize with pre-configured data.
+
+        Args:
+            data: Dictionary mapping symbol -> OHLCV DataFrame
+        """
+        self.data = data
+
+    def get_ohlcv(
+        self,
+        symbol: str,
+        interval: str = "1h",
+        limit: int = 100,
+    ) -> pl.DataFrame:
+        """
+        Return pre-configured mock data.
+
+        Args:
+            symbol: Trading symbol
+            interval: Ignored (mock data is pre-configured)
+            limit: Number of most recent bars to return
+
+        Returns:
+            Polars DataFrame with mock OHLCV data
+
+        Raises:
+            KeyError: If symbol not found in mock data
+        """
+        if symbol not in self.data:
+            raise KeyError(f"Mock data not configured for symbol: {symbol}")
+
+        df = self.data[symbol]
+
+        # Return most recent `limit` rows
+        return df.tail(limit)

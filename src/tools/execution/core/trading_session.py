@@ -4,7 +4,7 @@ Trading session orchestrator.
 Coordinates the full trading pipeline: Strategy → Factors → Risk → Execution
 """
 import logging
-from typing import Dict, TYPE_CHECKING
+from typing import TYPE_CHECKING
 from datetime import datetime
 
 from tools.core.models import IterationMetrics, RiskConstraints
@@ -14,9 +14,10 @@ from tools.risk import PositionSizer
 from tools.execution.core.order_generator import OrderGenerator
 
 if TYPE_CHECKING:
-    from tools.execution.executors.binance_executor import BinanceExecutor
-    from tools.execution.portfolio.manager import PortfolioManager
+    from tools.execution.executors.binance_clean import BinanceExecutor
+    from tools.portfolio import PortfolioManager
     from tools.execution.safety.circuit_breaker import SafetyGuard
+    from tools.market_data import MarketDataProvider, MarketPriceService
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,8 @@ class TradingSession:
         self,
         strategy: FactorStrategy,
         risk_constraints: RiskConstraints,
+        historical_data_provider: 'MarketDataProvider',
+        price_service: 'MarketPriceService',
         min_notional: float = 10.0,
     ):
         """
@@ -59,6 +62,8 @@ class TradingSession:
         Args:
             strategy: Strategy for generating signals
             risk_constraints: Risk constraints to apply
+            historical_data_provider: Provider for historical OHLCV data
+            price_service: Service for fetching live ticker prices
             min_notional: Minimum order value
         """
         self.strategy = strategy
@@ -66,6 +71,8 @@ class TradingSession:
         self.position_sizer = PositionSizer(risk_constraints)
         self.order_generator = OrderGenerator(min_notional=min_notional)
         self.risk_constraints = risk_constraints
+        self.historical_data_provider = historical_data_provider
+        self.price_service = price_service
 
     def run_iteration(
         self,
@@ -94,14 +101,15 @@ class TradingSession:
         """
         logger.info(f"Starting iteration {iteration}")
 
-        # Step 1: Get current prices
-        prices = self._fetch_prices(executor, portfolio.symbols)
+        # Step 1: Get current prices from price service
+        prices = self.price_service.get_current_prices(portfolio.symbols)
         portfolio.update_prices(prices)
 
-        # Step 2: Generate strategy signals (factors)
+        # Step 2: Generate strategy signals (factors) using historical data
         strategy_result = self.strategy.generate_signals(
-            data_source=executor,
-            lookback_bars=100
+            data_provider=self.historical_data_provider,
+            lookback_bars=100,
+            interval="1h"
         )
         logger.info(
             f"Generated {len(strategy_result.signals)} factor signals"
@@ -144,19 +152,28 @@ class TradingSession:
                 continue
 
             try:
-                # Submit order
-                result = executor.submit_order(order.to_dict())
+                # Submit order - now returns ExecutionResult
+                result = executor.submit_order(order)
+
+                # Check if filled
+                if not result.is_filled:
+                    logger.warning(
+                        f"Order not filled: {result.status.value} "
+                        f"({result.fill_percentage:.1f}% filled)"
+                    )
+                    orders_failed += 1
+                    continue
 
                 # Track portfolio state before trade
                 pnl_before = portfolio.realized_pnl
 
-                # Record trade
+                # Record trade (ExecutionResult has all fields)
                 portfolio.record_trade(
-                    symbol=result["symbol"],
-                    action=result["side"],
-                    quantity=result["filled_quantity"],
-                    price=result.get("price", 0),
-                    commission=result.get("commission", 0),
+                    symbol=result.symbol,
+                    action=result.side.value,  # Extract enum value
+                    quantity=result.filled_quantity,
+                    price=result.average_price,
+                    commission=result.commission,
                 )
 
                 # Calculate PnL delta
@@ -173,8 +190,9 @@ class TradingSession:
 
                 orders_executed += 1
                 logger.info(
-                    f"Executed: {order.side} {order.quantity} {order.symbol}, "
-                    f"PnL: ${trade_pnl:.2f}"
+                    f"Executed: {result.side.value} {result.filled_quantity} {result.symbol} "
+                    f"@ ${result.average_price:.2f}, PnL: ${trade_pnl:.2f}, "
+                    f"Commission: ${result.commission:.2f} {result.commission_asset}"
                 )
 
             except Exception as e:
@@ -184,20 +202,15 @@ class TradingSession:
         # Step 7: Build iteration metrics
         portfolio_stats = portfolio.get_stats()
 
-        metrics = IterationMetrics(
+        metrics = IterationMetrics.from_iteration(
             iteration=iteration,
-            timestamp=datetime.now(),
-            portfolio_value=portfolio_stats["total_value"],
-            cash_balance=portfolio_stats["cash_balance"],
-            realized_pnl=portfolio_stats["realized_pnl"],
-            unrealized_pnl=portfolio_stats["unrealized_pnl"],
-            returns=portfolio_stats["total_return_pct"],
+            portfolio_stats=portfolio_stats,
+            strategy_result=strategy_result,
+            constrained_weights=constrained_weights,
+            prices=prices,
             orders_generated=len(orders),
             orders_executed=orders_executed,
             orders_failed=orders_failed,
-            signals=strategy_result.signals,
-            weights=constrained_weights.weights,
-            prices=prices,
         )
 
         logger.info(
@@ -208,29 +221,3 @@ class TradingSession:
         )
 
         return metrics
-
-    def _fetch_prices(
-        self,
-        executor: 'BinanceExecutor',
-        symbols: list[str]
-    ) -> Dict[str, float]:
-        """
-        Fetch current market prices.
-
-        Args:
-            executor: Exchange executor
-            symbols: List of symbols
-
-        Returns:
-            Dict mapping symbol to price
-        """
-        prices = {}
-        for symbol in symbols:
-            try:
-                ticker = executor.client.get_symbol_ticker(symbol=symbol)
-                prices[symbol] = float(ticker["price"])
-            except Exception as e:
-                logger.error(f"Failed to fetch price for {symbol}: {e}")
-                prices[symbol] = 0.0
-
-        return prices

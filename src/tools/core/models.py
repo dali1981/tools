@@ -5,9 +5,25 @@ These models provide type-safe data structures across all modules:
 strategies, factors, risk, and execution.
 """
 
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from datetime import datetime
-from typing import Dict, Any, Literal
+from typing import Dict, Any, Literal, Union
+from dataclasses import dataclass
+from typing import TypeVar, Generic
+
+# Import order models from orders module
+from tools.orders import (
+    Order,
+    MarketOrder,
+    LimitOrder,
+    StopLossOrder,
+    StopLossLimitOrder,
+    ExecutionResult,
+    OrderSide,
+    OrderType,
+    OrderStatus,
+    PositionSide,
+)
 
 
 class StrategySignal(BaseModel):
@@ -67,43 +83,102 @@ class RiskConstraints(BaseModel):
     min_position_value: float = 10.0
 
 
-class Order(BaseModel):
-    """
-    Typed order object for execution.
+# ============================================================================
+# Result Type for Error Handling
+# ============================================================================
 
-    Replaces raw dictionaries used for orders.
+T = TypeVar('T')
+E = TypeVar('E', bound=Exception)
+
+
+@dataclass(frozen=True)
+class Success(Generic[T]):
+    """Successful result wrapper."""
+    value: T
+
+    def is_ok(self) -> bool:
+        return True
+
+    def is_err(self) -> bool:
+        return False
+
+    def unwrap(self) -> T:
+        return self.value
+
+    def unwrap_or(self, default: T) -> T:
+        return self.value
+
+
+@dataclass(frozen=True)
+class Failure(Generic[E]):
+    """Failed result wrapper with error."""
+    error: E
+
+    def is_ok(self) -> bool:
+        return False
+
+    def is_err(self) -> bool:
+        return True
+
+    def unwrap(self):
+        raise self.error
+
+    def unwrap_or(self, default):
+        return default
+
+
+# Result type for error handling
+Result = Union[Success[T], Failure[E]]
+
+
+# Note: Order models (MarketOrder, LimitOrder, etc.) and ExecutionResult
+# have been moved to tools.orders module to improve separation of concerns
+# and prevent circular imports.
+
+
+class PositionStats(BaseModel):
     """
-    symbol: str
-    side: Literal["BUY", "SELL"]
+    Statistics for a single position.
+
+    Immutable snapshot of position metrics.
+    """
+    model_config = ConfigDict(frozen=True)
+
     quantity: float
-    price: float | None = None
-    order_type: Literal["MARKET", "LIMIT"] = "MARKET"
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dict for legacy APIs."""
-        return {
-            "symbol": self.symbol,
-            "side": self.side,
-            "quantity": self.quantity,
-            "price": self.price,
-            "order_type": self.order_type,
-        }
+    entry_price: float
+    current_price: float
+    value: float
+    unrealized_pnl: float
+    unrealized_pnl_pct: float
 
 
-class ExecutionResult(BaseModel):
+class PortfolioStats(BaseModel):
     """
-    Result of order execution.
+    Portfolio statistics snapshot.
 
-    Wraps exchange API response in typed object.
+    Immutable data structure containing all portfolio metrics.
+    Computed by tools.metrics.portfolio.PortfolioMetrics.
     """
-    order_id: str
-    symbol: str
-    side: str
-    status: str
-    filled_quantity: float
-    price: float
-    commission: float
-    timestamp: datetime
+    model_config = ConfigDict(frozen=True)
+
+    initial_balance: float
+    cash_balance: float
+    position_value: float
+    total_value: float
+    realized_pnl: float
+    unrealized_pnl: float
+    total_pnl: float
+    returns: float  # Decimal format (0.05 = 5%)
+    drawdown: float  # Decimal format
+    total_commission: float
+    total_trades: int
+    active_positions: int
+    positions: Dict[str, PositionStats]
+
+    @property
+    def total_return_pct(self) -> float:
+        """Returns as percentage (backward compatibility)."""
+        return self.returns * 100
 
 
 class IterationMetrics(BaseModel):
@@ -125,6 +200,50 @@ class IterationMetrics(BaseModel):
     signals: Dict[str, StrategySignal]
     weights: Dict[str, float]
     prices: Dict[str, float]
+
+    @classmethod
+    def from_iteration(
+        cls,
+        iteration: int,
+        portfolio_stats: 'PortfolioStats',
+        strategy_result: 'StrategyResult',
+        constrained_weights: 'PortfolioWeights',
+        prices: Dict[str, float],
+        orders_generated: int,
+        orders_executed: int,
+        orders_failed: int,
+    ) -> 'IterationMetrics':
+        """
+        Factory method to construct IterationMetrics from iteration components.
+
+        Args:
+            iteration: Iteration number
+            portfolio_stats: Portfolio statistics snapshot
+            strategy_result: Strategy signals
+            constrained_weights: Risk-constrained weights
+            prices: Current market prices
+            orders_generated: Number of orders generated
+            orders_executed: Number of orders successfully executed
+            orders_failed: Number of orders that failed
+
+        Returns:
+            IterationMetrics instance
+        """
+        return cls(
+            iteration=iteration,
+            timestamp=datetime.now(),
+            portfolio_value=portfolio_stats.total_value,
+            cash_balance=portfolio_stats.cash_balance,
+            realized_pnl=portfolio_stats.realized_pnl,
+            unrealized_pnl=portfolio_stats.unrealized_pnl,
+            returns=portfolio_stats.returns,
+            orders_generated=orders_generated,
+            orders_executed=orders_executed,
+            orders_failed=orders_failed,
+            signals=strategy_result.signals,
+            weights=constrained_weights.weights,
+            prices=prices,
+        )
 
     def to_csv_row(self) -> Dict[str, Any]:
         """

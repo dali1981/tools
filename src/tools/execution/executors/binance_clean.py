@@ -27,6 +27,15 @@ except ImportError:
 from .base import BaseExecutor
 from ..core.exceptions import OrderExecutionError, ExchangeAPIError
 from ..core.symbol_info import SymbolInfo, OrderValidator
+from ..core.types import OrderSide, OrderType, OrderStatus
+
+# Delay imports to avoid circular dependency
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from tools.core.models import (
+        Order, MarketOrder, LimitOrder, StopLossOrder, StopLossLimitOrder,
+        ExecutionResult, Success, Failure, Result
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +47,7 @@ class BinanceExecutor(BaseExecutor):
     Provides direct interface to Binance testnet/live without strategy logic.
 
     Example:
+        >>> from tools.core.models import MarketOrder, OrderSide
         >>> executor = BinanceExecutor(
         ...     api_key="your_key",
         ...     api_secret="your_secret",
@@ -45,21 +55,27 @@ class BinanceExecutor(BaseExecutor):
         ... )
         >>>
         >>> # Submit market order
-        >>> result = executor.submit_order(
+        >>> order = MarketOrder(
         ...     symbol="BTCUSDT",
-        ...     side="BUY",
+        ...     side=OrderSide.BUY,
         ...     quantity=0.001
         ... )
+        >>> result = executor.submit_order(order)
+        >>> print(f"Order {result.order_id}: {result.status.value}")
         >>>
-        >>> # Get current positions
-        >>> positions = executor.get_positions()
+        >>> # Check if filled
+        >>> if result.is_filled:
+        ...     print(f"Filled at ${result.average_price:.2f}")
         >>>
         >>> # Submit batch orders
         >>> orders = [
-        ...     {"symbol": "BTCUSDT", "side": "BUY", "quantity": 0.001},
-        ...     {"symbol": "ETHUSDT", "side": "BUY", "quantity": 0.01},
+        ...     MarketOrder(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001),
+        ...     MarketOrder(symbol="ETHUSDT", side=OrderSide.BUY, quantity=0.01),
         ... ]
         >>> results = executor.submit_orders(orders)
+        >>> for r in results:
+        ...     if r.is_ok():
+        ...         print(f"Success: {r.unwrap().order_id}")
     """
 
     def __init__(
@@ -214,58 +230,31 @@ class BinanceExecutor(BaseExecutor):
             logger.debug(f"Live commission (from fills): {commission:.2f}")
             return commission
 
-    def submit_order(
-        self,
-        symbol: str,
-        side: str,
-        quantity: float,
-        order_type: str = "MARKET",
-        price: Optional[float] = None,
-        **kwargs
-    ) -> Dict:
+    def submit_order(self, order: 'Order') -> 'ExecutionResult':
         """
         Submit a single order to Binance.
 
-        Automatically validates and rounds quantity/price to exchange precision.
-
         Args:
-            symbol: Trading symbol (e.g., "BTCUSDT")
-            side: "BUY" or "SELL"
-            quantity: Order quantity in base asset
-            order_type: "MARKET" or "LIMIT"
-            price: Limit price (required for LIMIT orders)
-            **kwargs: Additional Binance order parameters
+            order: Typed Order object (MarketOrder, LimitOrder, etc.)
 
         Returns:
-            Dict with order result
+            ExecutionResult with order details and status
 
         Raises:
             OrderExecutionError: If order submission fails
-            ValueError: If quantity/price violates exchange constraints
         """
-        # Start timing
+        # Runtime import to avoid circular dependency
+        from tools.core.models import Order, ExecutionResult
+
         start_time = time.time()
         error_msg = None
 
         try:
             # Get symbol info for validation
-            symbol_info = self._get_or_cache_symbol_info(symbol)
+            symbol_info = self._get_or_cache_symbol_info(order.symbol)
 
-            # Prepare order parameters
-            order_params = {
-                "symbol": symbol,
-                "side": side.upper(),
-                "type": order_type.upper(),
-                "quantity": quantity,
-                **kwargs
-            }
-
-            # Add price for limit orders
-            if order_type.upper() == "LIMIT":
-                if price is None:
-                    raise OrderExecutionError("Price required for LIMIT orders")
-                order_params["price"] = price
-                order_params["timeInForce"] = kwargs.get("timeInForce", "GTC")
+            # Build Binance API parameters based on order type
+            order_params = self._build_order_params(order)
 
             # Validate and round order parameters
             order_params = OrderValidator.preprocess_order(order_params, symbol_info)
@@ -275,46 +264,24 @@ class BinanceExecutor(BaseExecutor):
 
             # Submit order
             logger.info(
-                f"Submitting {side} order: {symbol} "
-                f"qty={order_params['quantity']} (rounded from {quantity})"
+                f"Submitting {order.order_type.value} order: {order.side.value} "
+                f"{order_params['quantity']} {order.symbol}"
             )
             response = self.client.create_order(**order_params)
 
             # Calculate latency
             latency_ms = (time.time() - start_time) * 1000
 
-            # Calculate order value for commission calculation
-            filled_qty = float(response.get("executedQty", 0))
-            # For market orders, use cummulativeQuoteQty; for limit orders, use price
-            if "cummulativeQuoteQty" in response:
-                order_value = float(response["cummulativeQuoteQty"])
-            else:
-                avg_price = float(response.get("price", 0))
-                order_value = filled_qty * avg_price
-
-            # Calculate commission
-            commission = self._calculate_commission(response, order_value)
-
-            # Parse response
-            result = {
-                "order_id": str(response["orderId"]),
-                "symbol": response["symbol"],
-                "side": response["side"],
-                "quantity": float(response["origQty"]),
-                "price": float(response.get("price", 0)),
-                "status": response["status"],
-                "filled_quantity": filled_qty,
-                "commission": commission,
-                "timestamp": datetime.fromtimestamp(response["transactTime"] / 1000),
-            }
+            # Parse response and create ExecutionResult
+            result = self._parse_order_response(response, order)
 
             logger.info(
-                f"Order submitted: {result['order_id']} "
-                f"status={result['status']} latency={latency_ms:.0f}ms"
+                f"Order submitted: {result.order_id} "
+                f"status={result.status.value} latency={latency_ms:.0f}ms"
             )
 
             # Log metrics
-            self._log_api_call("submit_order", latency_ms, True, symbol=symbol)
+            self._log_api_call("submit_order", latency_ms, True, symbol=order.symbol)
 
             return result
 
@@ -322,42 +289,164 @@ class BinanceExecutor(BaseExecutor):
             latency_ms = (time.time() - start_time) * 1000
             error_msg = str(e)
             logger.error(f"Binance API error: {e}")
-            self._log_api_call("submit_order", latency_ms, False, symbol=symbol, error=error_msg)
+            self._log_api_call("submit_order", latency_ms, False, symbol=order.symbol, error=error_msg)
             raise ExchangeAPIError(f"Order submission failed: {e}") from e
         except Exception as e:
             latency_ms = (time.time() - start_time) * 1000
             error_msg = str(e)
             logger.error(f"Order execution error: {e}")
-            self._log_api_call("submit_order", latency_ms, False, symbol=symbol, error=error_msg)
+            self._log_api_call("submit_order", latency_ms, False, symbol=order.symbol, error=error_msg)
             raise OrderExecutionError(f"Failed to submit order: {e}") from e
 
-    def submit_orders(self, orders: List[Dict]) -> List[Dict]:
+    def _build_order_params(self, order: 'Order') -> Dict:
+        """
+        Build Binance API parameters from Order object.
+
+        Uses pattern matching (Python 3.10+) for order type discrimination.
+
+        Args:
+            order: Typed Order object
+
+        Returns:
+            Dict with Binance API parameters
+        """
+        # Runtime imports
+        from tools.core.models import MarketOrder, LimitOrder, StopLossOrder, StopLossLimitOrder
+
+        # Base parameters
+        params = {
+            "symbol": order.symbol,
+            "side": order.side.value,  # Enum to string
+            "quantity": order.quantity,
+        }
+
+        # Add type-specific parameters using pattern matching
+        match order:
+            case MarketOrder():
+                params["type"] = "MARKET"
+
+            case LimitOrder():
+                params["type"] = "LIMIT"
+                params["price"] = order.price
+                params["timeInForce"] = order.time_in_force
+
+            case StopLossOrder():
+                params["type"] = "STOP_LOSS"
+                params["stopPrice"] = order.stop_price
+
+            case StopLossLimitOrder():
+                params["type"] = "STOP_LOSS_LIMIT"
+                params["price"] = order.price
+                params["stopPrice"] = order.stop_price
+                params["timeInForce"] = order.time_in_force
+
+            case _:
+                raise OrderExecutionError(f"Unsupported order type: {type(order)}")
+
+        return params
+
+    def _parse_order_response(self, response: Dict, original_order: 'Order') -> 'ExecutionResult':
+        """
+        Parse Binance API response into ExecutionResult.
+
+        Args:
+            response: Binance API response dict
+            original_order: Original Order object submitted
+
+        Returns:
+            ExecutionResult with parsed data and enums
+        """
+        # Runtime import
+        from tools.core.models import ExecutionResult
+
+        # Parse fills array for commission and average price
+        fills = response.get("fills", [])
+        total_commission = sum(float(fill["commission"]) for fill in fills)
+        commission_asset = fills[0]["commissionAsset"] if fills else "USDT"
+
+        # Calculate average fill price
+        if fills:
+            total_value = sum(float(fill["price"]) * float(fill["qty"]) for fill in fills)
+            total_qty = sum(float(fill["qty"]) for fill in fills)
+            avg_price = total_value / total_qty if total_qty > 0 else 0.0
+        else:
+            # Use cummulativeQuoteQty for market orders if available
+            if "cummulativeQuoteQty" in response:
+                executed_qty = float(response.get("executedQty", 0))
+                quote_qty = float(response["cummulativeQuoteQty"])
+                avg_price = quote_qty / executed_qty if executed_qty > 0 else 0.0
+            else:
+                avg_price = float(response.get("price", 0))
+
+        # If testnet and no fills, simulate commission
+        if not fills and self.testnet:
+            executed_qty = float(response.get("executedQty", 0))
+            if "cummulativeQuoteQty" in response:
+                order_value = float(response["cummulativeQuoteQty"])
+            else:
+                order_value = executed_qty * avg_price
+            total_commission = order_value * self.commission_rate
+
+        # Map Binance status to our OrderStatus enum
+        binance_status = response["status"]
+        status_mapping = {
+            "NEW": OrderStatus.NEW,
+            "PARTIALLY_FILLED": OrderStatus.PARTIALLY_FILLED,
+            "FILLED": OrderStatus.FILLED,
+            "CANCELED": OrderStatus.CANCELED,
+            "REJECTED": OrderStatus.REJECTED,
+            "EXPIRED": OrderStatus.EXPIRED,
+        }
+        status = status_mapping.get(binance_status, OrderStatus.REJECTED)
+
+        filled_qty = float(response.get("executedQty", 0))
+        orig_qty = float(response.get("origQty", 0))
+
+        return ExecutionResult(
+            order_id=str(response["orderId"]),
+            symbol=response["symbol"],
+            side=original_order.side,  # Use enum from original order
+            order_type=original_order.order_type,  # Use enum from original order
+            status=status,
+            filled_quantity=filled_qty,
+            average_price=avg_price,
+            commission=total_commission,
+            commission_asset=commission_asset,
+            timestamp=datetime.fromtimestamp(response["transactTime"] / 1000),
+            total_quantity=orig_qty,
+            remaining_quantity=orig_qty - filled_qty,
+        )
+
+    def submit_orders(self, orders: List['Order']) -> List['Result']:
         """
         Submit multiple orders in batch.
 
-        Note: Binance doesn't have native batch order API, so this submits sequentially.
-        For true batch orders, consider using Binance Futures API.
-
         Args:
-            orders: List of order dicts
+            orders: List of Order objects
 
         Returns:
-            List of order results
+            List of Result objects - Success[ExecutionResult] or Failure[OrderExecutionError]
         """
+        # Runtime imports
+        from tools.core.models import Success, Failure
+
         results = []
+
         for order in orders:
             try:
-                result = self.submit_order(**order)
-                results.append(result)
+                execution_result = self.submit_order(order)
+                results.append(Success(execution_result))
+            except OrderExecutionError as e:
+                results.append(Failure(e))
             except Exception as e:
-                logger.error(f"Failed to submit order {order}: {e}")
-                # Add error result
-                results.append({
-                    "symbol": order.get("symbol"),
-                    "side": order.get("side"),
-                    "error": str(e),
-                    "status": "FAILED",
-                })
+                # Wrap unexpected errors
+                results.append(Failure(OrderExecutionError(f"Unexpected error: {e}")))
+
+        logger.info(
+            f"Batch submission complete: "
+            f"{sum(1 for r in results if r.is_ok())}/{len(results)} successful"
+        )
+
         return results
 
     def get_order_status(self, order_id: str, symbol: str) -> Dict:

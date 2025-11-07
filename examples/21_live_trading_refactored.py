@@ -27,12 +27,10 @@ from datetime import datetime
 from tools import setup_logging
 from tools.strategies import FactorStrategy
 from tools.core.models import RiskConstraints
-from tools.execution import (
-    BinanceExecutor,
-    PortfolioManager,
-    SafetyGuard,
-    TradingSession,
-)
+from tools.execution import BinanceExecutor, SafetyGuard, TradingSession
+from tools.portfolio import PortfolioManager
+from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
+from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
 
 
 # ============================================================================
@@ -146,9 +144,14 @@ def main():
         drawdown_from_peak=False,  # From initial, not peak
     )
 
+    # Create indicator (inverted RSI for mean reversion)
+    indicator = ScalarMultiply(RSI(period=RSI_PERIOD, field='close'), -1.0)
+    indicator_executor = IndicatorExecutor()
+
     strategy = FactorStrategy(
         symbols=SYMBOLS,
-        rsi_period=RSI_PERIOD,
+        indicator=indicator,
+        indicator_executor=indicator_executor,
     )
 
     risk_constraints = RiskConstraints(
@@ -158,9 +161,15 @@ def main():
         min_position_value=10.0,
     )
 
+    # Initialize data services
+    historical_data = BinanceMarketDataProvider(executor)
+    price_service = BinanceMarketPriceService(executor)
+
     session = TradingSession(
         strategy=strategy,
         risk_constraints=risk_constraints,
+        historical_data_provider=historical_data,
+        price_service=price_service,
         min_notional=10.0,
     )
 
@@ -170,6 +179,8 @@ def main():
     logger.info(f"  - SafetyGuard (20% drawdown, 20 trades/hr)")
     logger.info(f"  - FactorStrategy (RSI {RSI_PERIOD})")
     logger.info(f"  - RiskConstraints (max_leverage=1.0, no shorts)")
+    logger.info(f"  - MarketDataProvider (historical OHLCV)")
+    logger.info(f"  - MarketPriceService (live prices)")
     logger.info(f"  - TradingSession (orchestrator)")
     logger.info("Press Ctrl+C to stop trading")
 

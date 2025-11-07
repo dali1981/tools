@@ -406,8 +406,8 @@ def main():
             # Portfolio stats
             stats = portfolio.get_stats()
             print("Portfolio stats:")
-            print(f"   Total trades: {stats.get('total_trades', 0)}")
-            print(f"   Total return: {stats.get('total_return_pct', 0):.2f}%")
+            print(f"   Total trades: {stats.total_trades}")
+            print(f"   Total return: {stats.total_return_pct:.2f}%")
         else:
             print()
             print("Skipped order submission")
