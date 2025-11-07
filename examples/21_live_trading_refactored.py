@@ -45,6 +45,10 @@ INITIAL_CAPITAL = 30.0
 REBALANCE_INTERVAL_SECONDS = 300  # 5 minutes
 RSI_PERIOD = 14
 
+# SafetyGuard mode
+FRESH_START_MODE = True  # True = fresh start each run (testnet)
+                         # False = restore state across runs (production)
+
 
 # ============================================================================
 # CSV LOGGING
@@ -111,10 +115,6 @@ def main():
     logger.info(f"Rebalance Interval: {REBALANCE_INTERVAL_SECONDS}s")
     logger.info(f"Strategy: Inverted RSI({RSI_PERIOD}) cross-sectional ranking")
 
-    # Initialize CSV logging
-    csv_path = init_iteration_csv()
-    logger.info(f"Iteration summary CSV: {csv_path}")
-
     # Get API credentials
     api_key = os.getenv("BINANCE_TESTNET_KEY")
     api_secret = os.getenv("BINANCE_TESTNET_SECRET")
@@ -126,8 +126,12 @@ def main():
         logger.error("  export BINANCE_TESTNET_SECRET='your_secret'")
         sys.exit(1)
 
-    # Initialize components
-    logger.info("Initializing trading components...")
+    # ========================================================================
+    # PHASE 1: PRE-RUN SETUP
+    # ========================================================================
+    logger.info("="*70)
+    logger.info("PHASE 1: PRE-RUN SETUP")
+    logger.info("="*70)
 
     exchange = BinanceExchange(
         api_key=api_key,
@@ -138,15 +142,8 @@ def main():
     engine = ExecutionEngine(exchange)
 
     portfolio = PortfolioManager(
-        initial_balance=INITIAL_CAPITAL,
+        initial_balance=INITIAL_CAPITAL,  # Placeholder, will update after USDT verification
         symbols=SYMBOLS
-    )
-
-    guard = SafetyGuard(
-        initial_balance=INITIAL_CAPITAL,
-        max_drawdown=0.20,
-        max_trades_per_hour=20,
-        drawdown_from_peak=False,  # From initial, not peak
     )
 
     # Create indicator provider (inverted RSI for mean reversion)
@@ -177,30 +174,53 @@ def main():
         min_notional=10.0,
     )
 
-    logger.info("✓ Components initialized:")
+    logger.info("✓ Components initialized (SafetyGuard pending):")
     logger.info(f"  - BinanceExchange (testnet)")
-    logger.info(f"  - PortfolioManager (${INITIAL_CAPITAL:,.2f})")
-    logger.info(f"  - SafetyGuard (20% drawdown, 20 trades/hr)")
+    logger.info(f"  - PortfolioManager (${INITIAL_CAPITAL:,.2f} placeholder)")
     logger.info(f"  - FactorStrategy (RSI {RSI_PERIOD})")
     logger.info(f"  - RiskConstraints (max_leverage=1.0, no shorts)")
     logger.info(f"  - MarketDataProvider (historical OHLCV)")
     logger.info(f"  - MarketPriceService (live prices)")
     logger.info(f"  - TradingSession (orchestrator)")
 
-    # Ensure sufficient USDT balance before trading
+    # Ensure sufficient USDT balance (setup phase - not monitored by SafetyGuard)
     try:
-        usdt_balance = ensure_usdt_balance(
+        ensure_usdt_balance(
             exchange=exchange,
             engine=engine,
             initial_capital=INITIAL_CAPITAL,
             symbols=SYMBOLS
         )
-        logger.info(f"✓ USDT balance ready: ${usdt_balance:,.2f}")
     except ValueError as e:
         logger.error(f"❌ ERROR: {e}")
         logger.error("Please fund your testnet account and try again.")
         sys.exit(1)
 
+    # ========================================================================
+    # PHASE 2: STRATEGY EXECUTION
+    # ========================================================================
+    logger.info("="*70)
+    logger.info("PHASE 2: STRATEGY EXECUTION")
+    logger.info("="*70)
+
+    # Initialize SafetyGuard with initial capital
+    guard = SafetyGuard(
+        initial_balance=INITIAL_CAPITAL,
+        max_drawdown=0.20,
+        max_trades_per_hour=20,
+        drawdown_from_peak=False,
+        restore_state=not FRESH_START_MODE,  # Fresh start for testnet
+    )
+
+    logger.info("✓ SafetyGuard initialized:")
+    logger.info(f"  - Initial balance: ${INITIAL_CAPITAL:,.2f}")
+    logger.info(f"  - Max drawdown: 20%")
+    logger.info(f"  - Fresh start mode: {'ON' if FRESH_START_MODE else 'OFF'}")
+    logger.info(f"  - State: {guard.get_state().value}")
+
+    # Initialize CSV logging
+    csv_path = init_iteration_csv()
+    logger.info(f"Iteration summary CSV: {csv_path}")
     logger.info("Press Ctrl+C to stop trading")
 
     # Main trading loop

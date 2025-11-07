@@ -153,7 +153,7 @@ def ensure_usdt_balance(
     initial_capital: float,
     symbols: list[str],
     tolerance: float = 0.01
-) -> float:
+) -> bool:
     """
     Ensure sufficient USDT balance before trading.
 
@@ -171,19 +171,19 @@ def ensure_usdt_balance(
         tolerance: Accept balance within tolerance (default: 1%)
 
     Returns:
-        Final USDT balance after actions
+        True if sufficient USDT balance is available
 
     Raises:
         ValueError: If unable to achieve required USDT balance
 
     Example:
-        >>> balance = ensure_usdt_balance(
+        >>> ensure_usdt_balance(
         >>>     exchange=exchange,
         >>>     engine=engine,
         >>>     initial_capital=1000.0,
         >>>     symbols=["BTCUSDT", "ETHUSDT"]
         >>> )
-        >>> # Returns: 1000.0 (or raises ValueError)
+        >>> # Returns: True (or raises ValueError)
     """
     logger.info("="*70)
     logger.info("VERIFYING USDT BALANCE")
@@ -201,7 +201,7 @@ def ensure_usdt_balance(
     if usdt_balance >= min_required:
         logger.info("✓ Sufficient USDT balance")
         logger.info("="*70)
-        return usdt_balance
+        return True
 
     # Step 2: Liquidate stale positions from interrupted runs
     logger.info(f"⚠ Insufficient USDT (deficit: ${initial_capital - usdt_balance:,.2f})")
@@ -300,4 +300,4 @@ def ensure_usdt_balance(
 
     logger.info(f"✓ USDT balance verified: ${usdt_balance:,.2f}")
     logger.info("="*70)
-    return usdt_balance
+    return True
