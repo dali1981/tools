@@ -87,6 +87,11 @@ from .transaction import (
     TransactionCostModel,
 )
 
+# Unified interface (recommended)
+from .unified import (
+    TradingCosts,
+)
+
 __all__ = [
     # Types
     'Order',
@@ -109,6 +114,8 @@ __all__ = [
     'KyleLambdaImpact',
     'LinearImpact',
     'AlmgrenChrissImpact',
-    # Composition
+    # Composition (legacy)
     'TransactionCostModel',
+    # Unified interface (recommended)
+    'TradingCosts',
 ]

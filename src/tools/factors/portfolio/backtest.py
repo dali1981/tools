@@ -11,7 +11,7 @@ from ..core.types import RebalanceFrequency
 from ..exceptions import BacktestError
 from ...indicators.engines import EngineFactory
 from ...indicators.engines.base import ComputeEngine
-from tools.trading_cost import TransactionCostModel, Order, MarketState
+from tools.trading_cost import TransactionCostModel, TradingCosts, Order, MarketState
 
 
 class PortfolioBacktest:
@@ -24,15 +24,22 @@ class PortfolioBacktest:
 
     Args:
         rebalancing_freq: How often to rebalance ('bar', '1H', '1D', '1W')
-        transaction_cost_bps: Transaction cost in basis points (default: 10 = 0.1%)
+        transaction_cost_bps: Transaction cost in basis points (legacy, use trading_costs instead)
+        cost_model: TransactionCostModel with component models (legacy, use trading_costs instead)
+        trading_costs: TradingCosts object for simple cost modeling (recommended)
         initial_capital: Starting portfolio value (default: 100,000)
         timestamp_column: Name of timestamp column (default: 'timestamp')
+        backend: Compute engine backend ('polars', 'pandas', 'pyarrow')
 
-    Example:
-        # Backtest with daily rebalancing
+    Example (Simple - Recommended):
+        from tools.trading_cost import TradingCosts
+
+        # Simple cost rate
+        costs = TradingCosts(cost_bps=10.0)  # 10 bps = 0.1%
+
         backtest = PortfolioBacktest(
             rebalancing_freq='1D',
-            transaction_cost_bps=10,  # 0.1% per trade
+            trading_costs=costs,
             initial_capital=100_000,
         )
 
@@ -41,12 +48,20 @@ class PortfolioBacktest:
             weights=weight_data,  # Wide format: [timestamp, BTC_weight, ETH_weight, ...]
         )
 
-        # Results include:
-        # - portfolio_value: Portfolio value over time
-        # - period_returns: Returns for each period
-        # - cumulative_returns: Cumulative returns
-        # - turnover: Turnover at each rebalance
-        # - transaction_costs: Costs incurred
+    Example (Legacy - Backward Compatible):
+        # Old API still works
+        backtest = PortfolioBacktest(
+            rebalancing_freq='1D',
+            transaction_cost_bps=10,  # Converted to TradingCosts internally
+            initial_capital=100_000,
+        )
+
+    Results include:
+        - portfolio_value: Portfolio value over time
+        - period_returns: Returns for each period
+        - cumulative_returns: Cumulative returns
+        - turnover: Turnover at each rebalance
+        - transaction_costs: Costs incurred
     """
 
     def __init__(
@@ -54,6 +69,7 @@ class PortfolioBacktest:
         rebalancing_freq: str = "1D",
         transaction_cost_bps: Optional[float] = None,
         cost_model: Optional[TransactionCostModel] = None,
+        trading_costs: Optional[TradingCosts] = None,
         initial_capital: float = 100_000.0,
         timestamp_column: str = "timestamp",
         backend: str = "polars",
@@ -63,20 +79,27 @@ class PortfolioBacktest:
         self.timestamp_column = timestamp_column
 
         # Set up cost model
-        # If neither provided, use zero costs (new default)
-        # If transaction_cost_bps provided, create simple model for compatibility
-        # If cost_model provided, use it
-        if cost_model is not None:
+        # Priority: trading_costs > cost_model > transaction_cost_bps > zero costs
+        if trading_costs is not None:
+            # Recommended: TradingCosts interface
+            self.trading_costs = trading_costs
+            self.cost_model = None
+            self.transaction_cost_bps = None
+        elif cost_model is not None:
+            # Legacy: TransactionCostModel (complex components)
             self.cost_model = cost_model
-            self.transaction_cost_bps = None  # Deprecated when cost_model is used
+            self.trading_costs = None
+            self.transaction_cost_bps = None
         elif transaction_cost_bps is not None:
-            # Legacy mode: create ConstantSpread model
-            from tools.trading_cost import ConstantSpread
-            self.cost_model = TransactionCostModel(spread=ConstantSpread(transaction_cost_bps))
+            # Legacy: simple cost rate
+            # Convert to TradingCosts for consistency
+            self.trading_costs = TradingCosts(cost_bps=transaction_cost_bps)
+            self.cost_model = None
             self.transaction_cost_bps = transaction_cost_bps  # Keep for backward compat
         else:
             # New default: zero costs
-            self.cost_model = TransactionCostModel()
+            self.trading_costs = TradingCosts(cost_bps=0.0)
+            self.cost_model = None
             self.transaction_cost_bps = 0.0
 
         # Create compute engine
@@ -270,42 +293,62 @@ class PortfolioBacktest:
                         for symbol in valid_symbols
                     ) / 2.0
 
-                    # Compute transaction costs using cost model
-                    # Build orders list for cost estimation (using Pydantic Order objects)
-                    orders = []
-                    for symbol in valid_symbols:
-                        weight_change = abs(target_weights[symbol] - previous_weights.get(symbol, 0.0))
-                        if weight_change > 0:
-                            order_size_usd = weight_change * portfolio_value
-                            side = 'buy' if target_weights[symbol] > previous_weights.get(symbol, 0.0) else 'sell'
-                            orders.append(Order(
-                                symbol=symbol,
-                                size_usd=order_size_usd,
-                                side=side,
-                            ))
-
-                    # Build market state for cost estimation (using Pydantic MarketState)
-                    # Get daily volumes from volumes_np if available
-                    daily_volumes_dict = {}
-                    if has_volume_data:
+                    # Compute transaction costs
+                    if self.trading_costs is not None:
+                        # Recommended: Simple TradingCosts API
+                        # Calculate order sizes and apply cost rate
+                        order_sizes_usd = []
                         for symbol in valid_symbols:
-                            vol = volumes_np[symbol][idx]
-                            if not np.isnan(vol):
-                                daily_volumes_dict[symbol] = float(vol)
+                            weight_change = abs(target_weights[symbol] - previous_weights.get(symbol, 0.0))
+                            if weight_change > 0:
+                                order_size_usd = weight_change * portfolio_value
+                                order_sizes_usd.append(order_size_usd)
 
-                    market_state = MarketState(
-                        daily_volumes=daily_volumes_dict,
-                        prices=current_prices,
-                        timestamp=pd.Timestamp(timestamp),
-                        volatility={},  # Not used yet
-                    )
+                        transaction_costs = self.trading_costs.calculate_cost_batch(order_sizes_usd)
 
-                    # Estimate costs
-                    if orders:
-                        cost_breakdown = self.cost_model.estimate_cost(orders, market_state)
-                        # Total cost in bps, convert to dollars
-                        transaction_costs = cost_breakdown.total_cost_bps / 10000.0 * sum(o.size_usd for o in orders)
+                    elif self.cost_model is not None:
+                        # Legacy: TransactionCostModel (complex components)
+                        # Build orders list for cost estimation (using Pydantic Order objects)
+                        orders = []
+                        for symbol in valid_symbols:
+                            weight_change = abs(target_weights[symbol] - previous_weights.get(symbol, 0.0))
+                            if weight_change > 0:
+                                order_size_usd = weight_change * portfolio_value
+                                side = 'buy' if target_weights[symbol] > previous_weights.get(symbol, 0.0) else 'sell'
+                                orders.append(Order(
+                                    symbol=symbol,
+                                    size_usd=order_size_usd,
+                                    side=side,
+                                ))
+
+                        # Build market state for cost estimation (using Pydantic MarketState)
+                        # Get daily volumes from volumes_np if available
+                        daily_volumes_dict = {}
+                        if has_volume_data:
+                            for symbol in valid_symbols:
+                                vol = volumes_np[symbol][idx]
+                                if not np.isnan(vol):
+                                    daily_volumes_dict[symbol] = float(vol)
+
+                        market_state = MarketState(
+                            daily_volumes=daily_volumes_dict,
+                            prices=current_prices,
+                            timestamp=pd.Timestamp(timestamp),
+                            volatility={},  # Not used yet
+                        )
+
+                        # Estimate costs (fixed: apply cost per order, not to sum of all orders)
+                        if orders:
+                            cost_breakdown = self.cost_model.estimate_cost(orders, market_state)
+                            # Apply cost to each order individually
+                            transaction_costs = sum(
+                                cost_breakdown.per_order_costs.get(o.symbol, 0.0) / 10000.0 * o.size_usd
+                                for o in orders
+                            )
+                        else:
+                            transaction_costs = 0.0
                     else:
+                        # No costs
                         transaction_costs = 0.0
 
                     # Deduct transaction costs from cash
