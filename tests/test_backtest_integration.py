@@ -10,7 +10,8 @@ import numpy as np
 from datetime import datetime, timedelta
 
 from tools.factors.portfolio.backtest import PortfolioBacktest
-from tools.factors.portfolio.cost_models import (
+from tools.core.models import RebalanceFrequency
+from tools.trading_cost import (
     TransactionCostModel,
     ConstantSpread,
     TieredSpread,
@@ -60,7 +61,7 @@ class TestBacktestWithZeroCosts:
         prices, weights, volumes = create_sample_data()
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             initial_capital=100_000,
         )
 
@@ -80,7 +81,7 @@ class TestBacktestWithZeroCosts:
         cost_model = TransactionCostModel()  # All None
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -103,7 +104,7 @@ class TestBacktestWithConstantSpread:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -122,14 +123,14 @@ class TestBacktestWithConstantSpread:
 
         # Old API
         backtest_old = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             transaction_cost_bps=2.5,
             initial_capital=100_000,
         )
 
         # New API with equivalent ConstantSpread
         backtest_new = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=TransactionCostModel(spread=ConstantSpread(2.5)),
             initial_capital=100_000,
         )
@@ -158,7 +159,7 @@ class TestBacktestWithTieredSpread:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -192,7 +193,7 @@ class TestBacktestWithMarketImpact:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -211,7 +212,7 @@ class TestBacktestWithMarketImpact:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -236,7 +237,7 @@ class TestBacktestFullComposition:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -249,7 +250,7 @@ class TestBacktestFullComposition:
         # Costs should be higher than just spread alone
         cost_model_spread_only = TransactionCostModel(spread=ConstantSpread(2.0))
         backtest_spread_only = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model_spread_only,
             initial_capital=100_000,
         )
@@ -274,7 +275,7 @@ class TestBacktestFullComposition:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -302,7 +303,7 @@ class TestBacktestWithoutVolumes:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )
@@ -331,7 +332,7 @@ class TestBacktestWithoutVolumes:
         )
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             cost_model=cost_model,
             initial_capital=100_000,
         )

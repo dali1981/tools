@@ -15,11 +15,3 @@ class RankOrder(str, Enum):
     """Ranking order for factors."""
     ASCENDING = "ascending"  # Higher rank = higher value (e.g., momentum)
     DESCENDING = "descending"  # Higher rank = lower value (e.g., value)
-
-
-class RebalanceFrequency(str, Enum):
-    """Rebalancing frequency options."""
-    BAR = "bar"  # Rebalance at every bar
-    HOURLY = "1H"  # Hourly rebalancing
-    DAILY = "1D"  # Daily rebalancing
-    WEEKLY = "1W"  # Weekly rebalancing
