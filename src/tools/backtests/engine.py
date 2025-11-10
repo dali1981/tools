@@ -101,44 +101,6 @@ class Backtest:
 
     def __init__(
         self,
-        data_provider: BacktestDataProvider,
-        scheduler: RebalanceScheduler,
-        pipeline: BacktestPipeline,
-        executor: SimulatedExecutor,
-        validator: BacktestValidator,
-        initial_capital: float,
-        symbols: List[str],
-    ):
-        """
-        Initialize backtest with all dependencies (dependency injection).
-
-        For convenience, use Backtest.create() factory method instead.
-
-        Args:
-            data_provider: Historical data provider
-            scheduler: Rebalancing scheduler
-            pipeline: Trading pipeline executor
-            executor: Simulated order executor
-            validator: Data validator
-            initial_capital: Starting capital
-            symbols: List of symbols to backtest
-        """
-        self.data_provider = data_provider
-        self.scheduler = scheduler
-        self.pipeline = pipeline
-        self.executor = executor
-        self.validator = validator
-        self.initial_capital = initial_capital
-        self.symbols = symbols
-
-        logger.info(
-            f"Initialized Backtest "
-            f"(capital=${initial_capital:,.0f}, freq={scheduler.frequency.value}, "
-            f"symbols={len(symbols)})"
-        )
-
-    def __new__(
-        cls,
         strategy: Optional[Strategy] = None,
         risk_constraints: Optional[RiskConstraints] = None,
         rebalancing_freq: RebalanceFrequency = RebalanceFrequency.DAILY,
@@ -146,7 +108,7 @@ class Backtest:
         initial_capital: float = 100_000.0,
         min_notional: float = 10.0,
         record_trades: bool = False,
-        # New dependency injection parameters (optional)
+        # New dependency injection parameters (optional, for advanced use)
         data_provider: Optional[BacktestDataProvider] = None,
         scheduler: Optional[RebalanceScheduler] = None,
         pipeline: Optional[BacktestPipeline] = None,
@@ -155,19 +117,52 @@ class Backtest:
         symbols: Optional[List[str]] = None,
     ):
         """
-        Factory pattern for backward compatibility.
+        Initialize backtest with backward compatibility.
 
-        If only strategy + risk_constraints provided (old API):
-            Create instance with defaults (data_provider set in run())
+        **Old API (recommended for most users):**
+        ```python
+        backtest = Backtest(
+            strategy=strategy,
+            risk_constraints=constraints,
+            rebalancing_freq=RebalanceFrequency.DAILY,
+            initial_capital=100_000,
+        )
+        result = backtest.run(data_provider, start_date, end_date, interval, lookback_bars)
+        ```
 
-        If all components provided (new API):
-            Create instance directly
+        **New API (advanced - dependency injection):**
+        ```python
+        backtest = Backtest(
+            data_provider=BacktestDataProvider(...),
+            scheduler=RebalanceScheduler(...),
+            pipeline=BacktestPipeline(...),
+            executor=SimulatedExecutor(...),
+            validator=BacktestValidator(...),
+            initial_capital=100_000,
+            symbols=symbols,
+        )
+        result = backtest.run(start_date, end_date, interval, lookback_bars)
+        ```
+
+        Args:
+            strategy: Trading strategy (old API)
+            risk_constraints: Risk constraints (old API)
+            rebalancing_freq: Rebalancing frequency
+            cost_model: Transaction cost model
+            initial_capital: Starting capital
+            min_notional: Minimum order size
+            record_trades: Whether to record trades
+            data_provider: Data provider (new API, optional)
+            scheduler: Rebalancing scheduler (new API, optional)
+            pipeline: Trading pipeline (new API, optional)
+            executor: Simulated executor (new API, optional)
+            validator: Data validator (new API, optional)
+            symbols: List of symbols (new API, optional)
         """
-        # OLD API: Only strategy + risk_constraints provided
-        if strategy is not None and data_provider is None:
-            # Use old constructor pattern but defer data_provider
-            instance = object.__new__(cls)
-            instance._init_old_api(
+        # Detect which API is being used
+        if strategy is not None:
+            # OLD API: strategy provided
+            self._init_from_strategy(
                 strategy=strategy,
                 risk_constraints=risk_constraints,
                 rebalancing_freq=rebalancing_freq,
@@ -176,14 +171,24 @@ class Backtest:
                 min_notional=min_notional,
                 record_trades=record_trades,
             )
-            return instance
-
-        # NEW API: All components provided
+        elif data_provider is not None:
+            # NEW API: components provided
+            self._init_from_components(
+                data_provider=data_provider,
+                scheduler=scheduler,
+                pipeline=pipeline,
+                executor=executor,
+                validator=validator,
+                initial_capital=initial_capital,
+                symbols=symbols,
+            )
         else:
-            instance = object.__new__(cls)
-            return instance
+            raise ValueError(
+                "Either provide strategy (old API) or data_provider (new API). "
+                "See docstring for examples."
+            )
 
-    def _init_old_api(
+    def _init_from_strategy(
         self,
         strategy: Strategy,
         risk_constraints: RiskConstraints,
@@ -193,7 +198,7 @@ class Backtest:
         min_notional: float,
         record_trades: bool,
     ):
-        """Initialize using old API (for backward compatibility)."""
+        """Initialize from strategy (old API)."""
         symbols = strategy.symbols
         cost_bps = 10.0
         if cost_model is not None:
@@ -220,8 +225,33 @@ class Backtest:
         self.symbols = symbols
 
         logger.info(
-            f"Initialized Backtest (old API) "
+            f"Initialized Backtest "
             f"(capital=${initial_capital:,.0f}, freq={rebalancing_freq.value}, "
+            f"symbols={len(symbols)})"
+        )
+
+    def _init_from_components(
+        self,
+        data_provider: BacktestDataProvider,
+        scheduler: RebalanceScheduler,
+        pipeline: BacktestPipeline,
+        executor: SimulatedExecutor,
+        validator: BacktestValidator,
+        initial_capital: float,
+        symbols: List[str],
+    ):
+        """Initialize from components (new API)."""
+        self.data_provider = data_provider
+        self.scheduler = scheduler
+        self.pipeline = pipeline
+        self.executor = executor
+        self.validator = validator
+        self.initial_capital = initial_capital
+        self.symbols = symbols
+
+        logger.info(
+            f"Initialized Backtest (dependency injection) "
+            f"(capital=${initial_capital:,.0f}, freq={scheduler.frequency.value}, "
             f"symbols={len(symbols)})"
         )
 
