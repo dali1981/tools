@@ -1,17 +1,39 @@
 """
 Portfolio backtesting engine with configurable rebalancing.
+
+⚠️ DEPRECATED: This module is maintained for backward compatibility with existing
+research notebooks. For new code, use:
+
+    from tools.backtests import PortfolioBacktest
+
+The new implementation provides:
+- Type-safe Pydantic models (BacktestResult instead of dict)
+- Better documentation and error messages
+- More consistent API with other tools
+
+This legacy version will continue to work but may not receive new features.
 """
+import warnings
 from typing import List, Optional
 from datetime import datetime
 import polars as pl
 import pandas as pd
 import numpy as np
 
-from ..core.types import RebalanceFrequency
+from tools.core.models import RebalanceFrequency
 from ..exceptions import BacktestError
 from ...indicators.engines import EngineFactory
 from ...indicators.engines.base import ComputeEngine
 from tools.trading_cost import TransactionCostModel, TradingCosts, Order, MarketState
+
+# Show deprecation warning when imported
+warnings.warn(
+    "tools.factors.portfolio.PortfolioBacktest is deprecated. "
+    "Use 'from tools.backtests import PortfolioBacktest' instead. "
+    "This legacy version is maintained for backward compatibility but may not receive new features.",
+    DeprecationWarning,
+    stacklevel=2
+)
 
 
 class PortfolioBacktest:
@@ -23,7 +45,7 @@ class PortfolioBacktest:
     and computes portfolio returns.
 
     Args:
-        rebalancing_freq: How often to rebalance ('bar', '1H', '1D', '1W')
+        rebalancing_freq: How often to rebalance (RebalanceFrequency enum)
         transaction_cost_bps: Transaction cost in basis points (legacy, use trading_costs instead)
         cost_model: TransactionCostModel with component models (legacy, use trading_costs instead)
         trading_costs: TradingCosts object for simple cost modeling (recommended)
@@ -33,12 +55,13 @@ class PortfolioBacktest:
 
     Example (Simple - Recommended):
         from tools.trading_cost import TradingCosts
+        from tools.core.models import RebalanceFrequency
 
         # Simple cost rate
         costs = TradingCosts(cost_bps=10.0)  # 10 bps = 0.1%
 
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             trading_costs=costs,
             initial_capital=100_000,
         )
@@ -51,7 +74,7 @@ class PortfolioBacktest:
     Example (Legacy - Backward Compatible):
         # Old API still works
         backtest = PortfolioBacktest(
-            rebalancing_freq='1D',
+            rebalancing_freq=RebalanceFrequency.DAILY,
             transaction_cost_bps=10,  # Converted to TradingCosts internally
             initial_capital=100_000,
         )
@@ -66,7 +89,7 @@ class PortfolioBacktest:
 
     def __init__(
         self,
-        rebalancing_freq: str = "1D",
+        rebalancing_freq: RebalanceFrequency = RebalanceFrequency.DAILY,
         transaction_cost_bps: Optional[float] = None,
         cost_model: Optional[TransactionCostModel] = None,
         trading_costs: Optional[TradingCosts] = None,
@@ -475,7 +498,7 @@ class PortfolioBacktest:
         Returns:
             Boolean array indicating rebalance points
         """
-        if self.rebalancing_freq == "bar":
+        if self.rebalancing_freq == RebalanceFrequency.BAR:
             # Rebalance every bar
             return np.ones(len(df), dtype=bool)
 
@@ -483,7 +506,8 @@ class PortfolioBacktest:
         df_time = df.set_index(self.timestamp_column)
 
         # Resample to target frequency and mark first occurrence
-        resampled = df_time.resample(self.rebalancing_freq).first()
+        # Use enum.value to get pandas-compatible frequency string
+        resampled = df_time.resample(self.rebalancing_freq.value).first()
         rebalance_timestamps = set(resampled.index)
 
         # Create mask

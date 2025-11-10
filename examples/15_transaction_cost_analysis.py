@@ -16,6 +16,7 @@ from datetime import datetime
 from tools.factors import FactorPipeline, S3Loader, get_liquid_100_symbols, config
 from tools.factors.portfolio import PerformanceMetrics
 from tools.indicators import RSI, Momentum
+from tools.core.models import RebalanceFrequency
 
 
 def print_section(title):
@@ -80,7 +81,7 @@ def main():
     from tools.factors.portfolio import PortfolioBacktest
 
     backtest = PortfolioBacktest(
-        rebalancing_freq='5min',  # Rebalance every 5 minutes
+        rebalancing_freq=RebalanceFrequency.MIN_5,  # Rebalance every 5 minutes
         transaction_cost_bps=10,  # 10 bps per trade
         initial_capital=100_000,
     )

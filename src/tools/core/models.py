@@ -6,10 +6,11 @@ strategies, factors, risk, and execution.
 """
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, Any, Literal, Union
 from dataclasses import dataclass
 from typing import TypeVar, Generic
+from enum import Enum
 
 # Import order models from orders module
 from tools.orders import (
@@ -24,6 +25,77 @@ from tools.orders import (
     OrderStatus,
     PositionSide,
 )
+
+
+# ============================================================================
+# Rebalancing Frequency Enum
+# ============================================================================
+
+
+class RebalanceFrequency(str, Enum):
+    """
+    Rebalancing frequency for backtests and live trading.
+
+    Enum values are pandas-compatible frequency strings.
+    Supported frequencies range from 1-minute to weekly rebalancing.
+
+    Special value BAR triggers rebalancing on every bar (legacy support).
+    """
+
+    # Minute frequencies
+    MIN_1 = "1min"
+    MIN_5 = "5min"
+    MIN_15 = "15min"
+    MIN_30 = "30min"
+
+    # Hour frequencies
+    HOUR_1 = "1H"
+    HOUR_4 = "4H"
+    HOUR_12 = "12H"
+
+    # Day/Week frequencies
+    DAILY = "1D"
+    WEEKLY = "1W"
+
+    # Special: rebalance every bar (legacy compatibility)
+    BAR = "bar"
+
+    def to_timedelta(self) -> timedelta:
+        """
+        Convert frequency to timedelta for iteration-based rebalancing.
+
+        Used by tools.backtests.engine.Backtest for timestamp-based rebalancing.
+
+        Returns:
+            timedelta: Time interval between rebalances
+
+        Raises:
+            ValueError: If frequency is BAR (not convertible to timedelta)
+        """
+        freq_map = {
+            RebalanceFrequency.MIN_1: timedelta(minutes=1),
+            RebalanceFrequency.MIN_5: timedelta(minutes=5),
+            RebalanceFrequency.MIN_15: timedelta(minutes=15),
+            RebalanceFrequency.MIN_30: timedelta(minutes=30),
+            RebalanceFrequency.HOUR_1: timedelta(hours=1),
+            RebalanceFrequency.HOUR_4: timedelta(hours=4),
+            RebalanceFrequency.HOUR_12: timedelta(hours=12),
+            RebalanceFrequency.DAILY: timedelta(days=1),
+            RebalanceFrequency.WEEKLY: timedelta(weeks=1),
+        }
+
+        if self == RebalanceFrequency.BAR:
+            raise ValueError(
+                "BAR frequency cannot be converted to timedelta. "
+                "Use resample-based rebalancing instead."
+            )
+
+        return freq_map[self]
+
+
+# ============================================================================
+# Strategy Models
+# ============================================================================
 
 
 class StrategySignal(BaseModel):
@@ -136,6 +208,66 @@ Result = Union[Success[T], Failure[E]]
 # and prevent circular imports.
 
 
+class Positions:
+    """
+    Portfolio positions collection (symbol → quantity).
+
+    Mutable dict-like container for tracking position quantities.
+    Used by PortfolioManager for state tracking during rebalancing.
+
+    Example:
+        >>> positions = Positions(["BTCUSDT", "ETHUSDT"])
+        >>> positions.update("BTCUSDT", 0.5)
+        >>> positions.get("BTCUSDT")
+        0.5
+        >>> list(positions)
+        ['BTCUSDT', 'ETHUSDT']
+    """
+
+    def __init__(self, symbols: list[str]):
+        """Initialize positions for given symbols (all start at 0.0)."""
+        self._holdings: Dict[str, float] = {symbol: 0.0 for symbol in symbols}
+
+    def get(self, symbol: str) -> float:
+        """Get position quantity for a symbol (returns 0.0 if not found)."""
+        return self._holdings.get(symbol, 0.0)
+
+    def update(self, symbol: str, quantity: float) -> None:
+        """Update position quantity for a symbol."""
+        if symbol not in self._holdings:
+            raise ValueError(f"Unknown symbol: {symbol}")
+        self._holdings[symbol] = quantity
+
+    def reset(self) -> None:
+        """Reset all positions to 0.0."""
+        for symbol in self._holdings:
+            self._holdings[symbol] = 0.0
+
+    def items(self):
+        """Iterator over (symbol, quantity) pairs."""
+        return self._holdings.items()
+
+    def symbols(self) -> list[str]:
+        """Get list of all symbols."""
+        return list(self._holdings.keys())
+
+    def __getitem__(self, symbol: str) -> float:
+        """Dict-like access: positions[symbol]."""
+        return self._holdings[symbol]
+
+    def __iter__(self):
+        """Iterator over symbols."""
+        return iter(self._holdings)
+
+    def __len__(self) -> int:
+        """Number of symbols tracked."""
+        return len(self._holdings)
+
+    def __repr__(self) -> str:
+        active = {s: q for s, q in self._holdings.items() if q != 0.0}
+        return f"Positions({active})"
+
+
 class PositionStats(BaseModel):
     """
     Statistics for a single position.
@@ -179,6 +311,107 @@ class PortfolioStats(BaseModel):
     def total_return_pct(self) -> float:
         """Returns as percentage (backward compatibility)."""
         return self.returns * 100
+
+
+class ReturnMetrics(BaseModel):
+    """
+    Return statistics (shared between live and backtest metrics).
+
+    Basic return metrics computed from period returns.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    mean_return: float = Field(description="Mean period return")
+    median_return: float = Field(description="Median period return")
+    std_return: float = Field(description="Standard deviation of returns")
+    total_return: float = Field(description="Total return (decimal)")
+    total_return_pct: float = Field(description="Total return (percentage)")
+    annualized_return: float = Field(
+        description="Annualized return using geometric mean (decimal)"
+    )
+    annualized_return_pct: float = Field(
+        description="Annualized return using geometric mean (percentage)"
+    )
+
+
+class RiskMetrics(BaseModel):
+    """
+    Risk-adjusted performance metrics (shared between live and backtest metrics).
+
+    Volatility and risk-adjusted performance ratios.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    volatility: float = Field(description="Period volatility (std dev)")
+    annualized_volatility: float = Field(description="Annualized volatility (decimal)")
+    annualized_volatility_pct: float = Field(
+        description="Annualized volatility (percentage)"
+    )
+    sharpe_ratio: float = Field(
+        description="Sharpe ratio (excess return / volatility)"
+    )
+    sortino_ratio: float = Field(
+        description="Sortino ratio (excess return / downside deviation)"
+    )
+    calmar_ratio: float = Field(
+        description="Calmar ratio (annualized return / max drawdown)"
+    )
+
+
+class DrawdownMetrics(BaseModel):
+    """
+    Drawdown analysis (shared between live and backtest metrics).
+
+    Drawdown metrics and underwater periods.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    max_drawdown: float = Field(description="Maximum drawdown (decimal)")
+    max_drawdown_pct: float = Field(description="Maximum drawdown (percentage)")
+    avg_drawdown: float = Field(description="Average drawdown (decimal)")
+    avg_drawdown_pct: float = Field(description="Average drawdown (percentage)")
+    max_drawdown_duration: int = Field(
+        description="Maximum drawdown duration (number of periods)"
+    )
+
+
+class LiveTransactionMetrics(BaseModel):
+    """
+    Transaction metrics computed from live trading history.
+
+    Derived from PortfolioManager's trades database table.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    total_transaction_costs: float = Field(description="Total commissions paid (USD)")
+    total_trades: int = Field(description="Number of trades executed")
+    avg_commission_per_trade: float = Field(description="Average commission per trade")
+    commission_pct_of_capital: float = Field(
+        description="Total commissions as % of initial capital"
+    )
+
+
+class LivePerformanceMetrics(BaseModel):
+    """
+    Time-series performance metrics for live trading.
+
+    Computed from PortfolioManager snapshot history, provides same
+    risk-adjusted metrics as backtesting for apples-to-apples comparison.
+
+    Extracted from portfolio_snapshots database table.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    returns: 'ReturnMetrics' = Field(description="Return metrics")
+    risk: 'RiskMetrics' = Field(description="Risk metrics (Sharpe, Sortino, Calmar)")
+    drawdown: 'DrawdownMetrics' = Field(description="Drawdown analysis")
+    transaction: LiveTransactionMetrics = Field(description="Transaction metrics")
+
+    # Metadata
+    num_periods: int = Field(description="Number of snapshots analyzed")
+    start_date: datetime = Field(description="First snapshot timestamp")
+    end_date: datetime = Field(description="Last snapshot timestamp")
+    frequency: str = Field(description="Rebalancing frequency (e.g., '5min')")
 
 
 class IterationMetrics(BaseModel):

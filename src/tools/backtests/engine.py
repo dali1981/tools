@@ -13,7 +13,7 @@ import polars as pl
 from tools.strategies.base import Strategy
 from tools.factors.portfolio.constructor import PortfolioConstructor
 from tools.risk.position_sizer import PositionSizer
-from tools.core.models import RiskConstraints
+from tools.core.models import RiskConstraints, RebalanceFrequency
 from tools.execution.core.order_generator import OrderGenerator
 from tools.portfolio import PortfolioManager
 from tools.portfolio.recorder import TradeRecorder
@@ -36,7 +36,7 @@ class Backtest:
     Args:
         strategy: Trading strategy to backtest
         risk_constraints: Risk management constraints
-        rebalancing_freq: Rebalancing frequency ('1H', '4H', '1D', '1W')
+        rebalancing_freq: Rebalancing frequency (RebalanceFrequency enum)
         cost_model: Transaction cost model (default: 10 bps constant spread)
         initial_capital: Starting portfolio value
         min_notional: Minimum order size (USD)
@@ -49,7 +49,7 @@ class Backtest:
         >>> from tools.market_data import BinanceMarketDataProvider
         >>> from tools.execution import BinanceExchange
         >>> from tools.backtests import Backtest
-        >>> from tools.core.models import RiskConstraints
+        >>> from tools.core.models import RiskConstraints, RebalanceFrequency
         >>>
         >>> # Create strategy
         >>> indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
@@ -63,7 +63,7 @@ class Backtest:
         >>> backtest = Backtest(
         ...     strategy=strategy,
         ...     risk_constraints=RiskConstraints(max_leverage=1.0, allow_short=False),
-        ...     rebalancing_freq='1D',
+        ...     rebalancing_freq=RebalanceFrequency.DAILY,
         ...     initial_capital=100_000,
         ... )
         >>>
@@ -88,7 +88,7 @@ class Backtest:
         self,
         strategy: Strategy,
         risk_constraints: RiskConstraints,
-        rebalancing_freq: str = "1D",
+        rebalancing_freq: RebalanceFrequency = RebalanceFrequency.DAILY,
         cost_model: Optional[TransactionCostModel] = None,
         initial_capital: float = 100_000.0,
         min_notional: float = 10.0,
@@ -100,7 +100,7 @@ class Backtest:
         Args:
             strategy: Trading strategy
             risk_constraints: Risk constraints (leverage, shorts, position limits)
-            rebalancing_freq: Rebalancing frequency ('1H', '4H', '1D', '1W')
+            rebalancing_freq: Rebalancing frequency (RebalanceFrequency enum)
             cost_model: Transaction cost model (default: 10 bps constant spread)
             initial_capital: Starting capital
             min_notional: Minimum order size (USD)
@@ -112,10 +112,16 @@ class Backtest:
         self.initial_capital = initial_capital
         self.min_notional = min_notional
 
-        # Cost model (default: 10 bps constant spread)
-        self.cost_model = cost_model or TransactionCostModel(
-            spread_model=ConstantSpread(spread_bps=10.0)
-        )
+        # Extract cost_bps from cost_model (default: 10 bps)
+        if cost_model is not None:
+            # For now, assume constant spread model
+            # TODO: Support more complex cost models by averaging or extracting representative bps
+            cost_bps = 10.0  # Fallback default
+            if hasattr(cost_model, 'spread') and cost_model.spread is not None:
+                if hasattr(cost_model.spread, 'spread_bps'):
+                    cost_bps = cost_model.spread.spread_bps
+        else:
+            cost_bps = 10.0  # Default constant cost
 
         # Components (dependency injection)
         self.portfolio_constructor = PortfolioConstructor()
@@ -124,11 +130,11 @@ class Backtest:
 
         # Trade recorder (optional)
         trade_recorder = TradeRecorder(db_path=":memory:") if record_trades else None
-        self.executor = SimulatedExecutor(self.cost_model, trade_recorder)
+        self.executor = SimulatedExecutor(cost_bps=cost_bps, trade_recorder=trade_recorder)
 
         logger.info(
             f"Initialized Backtest "
-            f"(capital=${initial_capital:,.0f}, freq={rebalancing_freq}, "
+            f"(capital=${initial_capital:,.0f}, freq={rebalancing_freq.value}, "
             f"symbols={len(strategy.symbols)})"
         )
 
@@ -160,10 +166,6 @@ class Backtest:
             f"({len(symbols)} symbols, interval={interval})"
         )
 
-        # Initialize portfolio and recorder
-        portfolio = PortfolioManager(initial_cash=self.initial_capital, symbols=symbols)
-        recorder = BacktestRecorder(self.initial_capital)
-
         # Fetch historical data
         logger.info(f"Fetching historical data for {len(symbols)} symbols...")
         prices_df = self._fetch_data(data_provider, symbols, start_date, end_date, interval)
@@ -175,6 +177,36 @@ class Backtest:
             )
 
         logger.info(f"Fetched {len(prices_df)} bars across {len(symbols)} symbols")
+
+        # Validate data quality and filter symbols with incomplete data
+        valid_symbols = self._validate_data(prices_df, symbols, min_coverage=0.95)
+
+        if len(valid_symbols) < len(symbols):
+            excluded = set(symbols) - set(valid_symbols)
+            logger.warning(
+                f"Backtest will run with {len(valid_symbols)}/{len(symbols)} symbols "
+                f"(excluded: {', '.join(sorted(excluded))})"
+            )
+
+            if not valid_symbols:
+                raise ValueError(
+                    "No symbols passed data quality validation. "
+                    "All symbols have incomplete data coverage."
+                )
+
+            # Update symbols for portfolio and subsequent operations
+            symbols = valid_symbols
+
+            # Update strategy symbols to match validated set
+            # Note: Modifying strategy state, but necessary for rebalancing logic
+            self.strategy._symbols = valid_symbols
+
+            # Filter price data to only include valid symbols
+            prices_df = prices_df.filter(pl.col("symbol").is_in(valid_symbols))
+
+        # Initialize portfolio and recorder with validated symbols
+        portfolio = PortfolioManager(initial_cash=self.initial_capital, symbols=symbols)
+        recorder = BacktestRecorder(self.initial_capital)
 
         # Get rebalancing timestamps
         rebalance_timestamps = set(self._get_rebalance_timestamps(prices_df))
@@ -274,7 +306,7 @@ class Backtest:
             target_weights=constrained_weights,
             portfolio=portfolio,
             prices=prices,
-            capital=capital,
+            total_capital=capital,
         )
 
         # 5. Execute orders (simulated)
@@ -344,27 +376,72 @@ class Backtest:
 
         return pl.concat(dfs, how="vertical") if dfs else pl.DataFrame()
 
+    def _validate_data(
+        self,
+        prices_df: pl.DataFrame,
+        symbols: List[str],
+        min_coverage: float = 0.95,
+    ) -> List[str]:
+        """
+        Validate data quality and filter symbols with incomplete data.
+
+        Args:
+            prices_df: Historical price data
+            symbols: List of symbols to validate
+            min_coverage: Minimum data coverage required (0.0 to 1.0)
+
+        Returns:
+            List of symbols with sufficient data coverage
+        """
+        if prices_df.is_empty():
+            return []
+
+        # Get total number of timestamps
+        total_timestamps = prices_df["timestamp"].n_unique()
+
+        valid_symbols = []
+        excluded_symbols = []
+
+        for symbol in symbols:
+            symbol_df = prices_df.filter(pl.col("symbol") == symbol)
+            symbol_timestamps = len(symbol_df)
+
+            coverage = symbol_timestamps / total_timestamps if total_timestamps > 0 else 0.0
+
+            if coverage >= min_coverage:
+                valid_symbols.append(symbol)
+            else:
+                excluded_symbols.append((symbol, coverage))
+                logger.warning(
+                    f"Excluding {symbol}: {coverage:.1%} data coverage "
+                    f"({symbol_timestamps}/{total_timestamps} bars)"
+                )
+
+        if excluded_symbols:
+            logger.info(
+                f"Data validation: {len(valid_symbols)}/{len(symbols)} symbols passed "
+                f"(min coverage: {min_coverage:.0%})"
+            )
+
+        return valid_symbols
+
     def _get_rebalance_timestamps(self, prices_df: pl.DataFrame) -> List[datetime]:
-        """Determine rebalancing timestamps based on frequency."""
+        """
+        Determine rebalancing timestamps based on frequency.
+
+        Args:
+            prices_df: DataFrame with timestamp column
+
+        Returns:
+            List of timestamps where rebalancing should occur
+        """
         all_timestamps = sorted(prices_df["timestamp"].unique().to_list())
 
         if not all_timestamps:
             return []
 
-        freq_map = {
-            "1H": timedelta(hours=1),
-            "4H": timedelta(hours=4),
-            "1D": timedelta(days=1),
-            "1W": timedelta(weeks=1),
-        }
-
-        freq_delta = freq_map.get(self.rebalancing_freq.upper())
-
-        if freq_delta is None:
-            logger.warning(
-                f"Unknown rebalancing frequency: {self.rebalancing_freq}, defaulting to daily"
-            )
-            freq_delta = timedelta(days=1)
+        # Use enum's to_timedelta() method to get frequency interval
+        freq_delta = self.rebalancing_freq.to_timedelta()
 
         rebalance_timestamps = []
         last_rebalance = all_timestamps[0]

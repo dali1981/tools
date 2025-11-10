@@ -26,6 +26,7 @@ import numpy as np
 from datetime import datetime, timedelta
 
 from tools.factors.portfolio.backtest import PortfolioBacktest
+from tools.core.models import RebalanceFrequency
 from tools.trading_cost import (
     # Pydantic types
     Order,
@@ -258,7 +259,7 @@ def demo_backtest_integration():
     # Scenario 1: No costs (theoretical)
     print("\n1. No Costs (theoretical performance):")
     backtest = PortfolioBacktest(
-        rebalancing_freq='1D',
+        rebalancing_freq=RebalanceFrequency.DAILY,
         initial_capital=100_000,
     )
     results = backtest.run(prices, weights, volumes)
@@ -269,7 +270,7 @@ def demo_backtest_integration():
     # Scenario 2: Simple constant costs
     print("\n2. Simple Constant Costs (2.5 bps spread):")
     backtest = PortfolioBacktest(
-        rebalancing_freq='1D',
+        rebalancing_freq=RebalanceFrequency.DAILY,
         cost_model=TransactionCostModel(spread=ConstantSpread(2.5)),
         initial_capital=100_000,
     )
@@ -282,7 +283,7 @@ def demo_backtest_integration():
     # Scenario 3: Realistic calibrated model
     print("\n3. Realistic Calibrated Model (custom spread + Kyle's lambda):")
     backtest = PortfolioBacktest(
-        rebalancing_freq='1D',
+        rebalancing_freq=RebalanceFrequency.DAILY,
         cost_model=TransactionCostModel(
             spread=CustomSpread(spreads_oneway_bps={'BTCUSDT': 1.11, 'ETHUSDT': 2.52}),  # One-way costs
             market_impact=KyleLambdaImpact({'BTCUSDT': 0.00032, 'ETHUSDT': 0.00045}),
@@ -298,7 +299,7 @@ def demo_backtest_integration():
     # Scenario 4: Full composition
     print("\n4. Full Composition (tiered spread + volume slippage + Almgren-Chriss):")
     backtest = PortfolioBacktest(
-        rebalancing_freq='1D',
+        rebalancing_freq=RebalanceFrequency.DAILY,
         cost_model=TransactionCostModel(
             spread=TieredSpread(),
             slippage=VolumeBasedSlippage(),
