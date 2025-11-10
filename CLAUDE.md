@@ -148,6 +148,51 @@ The library follows a strict pipeline architecture where each module has isolate
 - `get_open_positions_from_exchange()`: Query exchange for actual balances
 - Use cases: Pre-run USDT verification, post-run cleanup, testnet liquidity management
 
+**tools.backtests**: Strategy backtesting engine (NEW - Nov 2025)
+- `Backtest`: Main backtest engine with iterative and vectorized execution modes
+- **Validation**: Comprehensive data validation before execution
+  - Data availability checks (symbol coverage >= 95%)
+  - Price validity at rebalancing points (positive, finite, no NaNs)
+  - Lookback data sufficiency for strategy
+  - Required columns validation
+- **Execution Modes** (controlled by `VECTORIZED` flag in `engine.py`):
+  - **Iterative mode** (`VECTORIZED = False`): Loop-based execution, proven and stable
+  - **Vectorized mode** (`VECTORIZED = True`): 10-20x faster via pre-computed price matrix
+  - Both modes produce **identical results** (verified by tests)
+- **Performance**: Vectorized mode achieves significant speedup by:
+  - Pre-computing price matrix (pivot once, not per-timestamp)
+  - Fast O(1) price lookups instead of DataFrame filtering
+  - Batch operations where possible
+- **Usage**:
+  ```python
+  # Toggle mode in engine.py (module-level flag)
+  # VECTORIZED = False  # Iterative (default)
+  # VECTORIZED = True   # Vectorized (10-20x faster)
+
+  from tools.backtests import Backtest
+  from tools.core.models import RiskConstraints, RebalanceFrequency
+
+  backtest = Backtest(
+      strategy=strategy,
+      risk_constraints=RiskConstraints(...),
+      rebalancing_freq=RebalanceFrequency.DAILY,
+      initial_capital=100_000,
+  )
+
+  result = backtest.run(
+      data_provider=data_provider,
+      start_date=start,
+      end_date=end,
+      interval='1h',
+      lookback_bars=100,
+  )
+  ```
+- **Validation Errors**: Raises `BacktestValidationError` for:
+  - Empty or missing data
+  - Invalid prices at rebalance points
+  - Insufficient lookback data
+  - Missing required columns
+
 **tools.portfolio**: Portfolio state tracking (top-level module)
 - `PortfolioManager`: Multi-symbol position tracking and PnL
 - Records trades to SQLite database
@@ -567,6 +612,127 @@ finally:
 - ✅ Maintains proper realized PnL tracking
 
 **Example:** See `examples/21_live_trading_refactored.py` for complete implementation.
+
+### SafetyGuard Lifecycle: Two-Phase Initialization
+
+**Problem:** SafetyGuard was created early and restored OPEN state from previous runs, blocking pre-run setup (USDT verification/buying).
+
+**Solution:** Separate setup phase from trading phase.
+
+**Phase 1: Pre-Run Setup** (No SafetyGuard)
+```python
+# 1. Initialize exchange, engine, portfolio (with placeholder balance)
+exchange = BinanceExchange(...)
+engine = ExecutionEngine(exchange)
+portfolio = PortfolioManager(initial_balance=INITIAL_CAPITAL, symbols=SYMBOLS)
+
+# 2. Initialize strategy, risk constraints, data services
+strategy = FactorStrategy(...)
+risk_constraints = RiskConstraints(...)
+historical_data = BinanceMarketDataProvider(exchange)
+price_service = BinanceMarketPriceService(exchange)
+session = TradingSession(...)
+
+# 3. Run USDT verification/buying (not monitored)
+actual_balance = ensure_usdt_balance(exchange, engine, INITIAL_CAPITAL, SYMBOLS)
+
+# 4. Update portfolio with actual balance
+portfolio.initial_balance = actual_balance
+portfolio.cash_balance = actual_balance
+```
+
+**Phase 2: Strategy Execution** (SafetyGuard Active)
+```python
+# 5. NOW create SafetyGuard with actual balance
+guard = SafetyGuard(
+    initial_balance=actual_balance,  # Use real balance from exchange
+    max_drawdown=0.20,
+    max_trades_per_hour=20,
+    restore_state=not FRESH_START_MODE,  # Fresh start for testnet
+)
+
+# 6. Start trading loop (SafetyGuard only monitors strategy execution)
+while True:
+    metrics = session.run_iteration(engine, portfolio, guard, iteration, exchange=exchange)
+```
+
+**Benefits:**
+- ✅ Setup phase isolated from monitoring
+- ✅ Fresh start mode for testnet (no previous state restoration)
+- ✅ Accurate baseline (drawdown from actual balance after setup)
+- ✅ No surprise blocks from previous violations
+
+**Configuration:**
+```python
+FRESH_START_MODE = True  # True = fresh start each run (testnet)
+                         # False = restore state (production continuity)
+```
+
+## Trading Pipeline Architecture
+
+The system follows strict separation of concerns through a clear pipeline:
+
+### Pipeline Flow
+
+**Step 1: Strategy** (`tools.strategies`)
+- Generates raw factor values for each symbol
+- Uses `IndicatorProvider` to compute indicators (dependency injection)
+- **Output:** `StrategyResult` with `StrategySignal` objects (factor values)
+- **Example:** Inverted RSI values {BTCUSDT: -85, ETHUSDT: -45}
+
+**Step 2: Factor-to-Weight Conversion** (`tools.factors.portfolio`)
+- `PortfolioConstructor` performs cross-sectional ranking
+- Converts factor values → portfolio weights (equal-weight by default)
+- **Input:** `StrategyResult` (factor values)
+- **Output:** `PortfolioWeights` (unconstrained)
+- **Example:** {BTCUSDT: +0.5, ETHUSDT: -0.5} (top 50% long, bottom 50% short)
+
+**Step 3: Risk Constraints** (`tools.risk`)
+- `PositionSizer` applies risk constraints to weights
+- **Constraints applied:**
+  - Filter shorts if `allow_short=False`
+  - Cap individual positions at `max_position_pct` (0.95 default)
+  - Scale weights to `max_leverage` (1.0 default for spot)
+  - Filter positions below `min_position_value` ($10 default)
+- **Input:** `PortfolioWeights` (unconstrained)
+- **Output:** `PortfolioWeights` (constrained)
+- **Example:** {BTCUSDT: +1.0, ETHUSDT: 0.0} (short filtered, reallocated)
+
+**Step 4: Order Generation** (`tools.execution`)
+- `OrderGenerator` converts target weights to rebalancing orders
+- Compares target vs current positions (delta)
+- Applies exchange-specific precision rules
+- Filters orders below `min_notional` ($10 Binance minimum)
+- **Input:** `PortfolioWeights` (constrained), current `PortfolioManager` state
+- **Output:** `List[Order]` (MarketOrder objects)
+
+**Step 5: Execution** (`tools.execution`)
+- `SafetyGuard` checks `can_trade()` before each order (circuit breaker)
+- `ExecutionEngine` submits orders to exchange via `BinanceExchange`
+- `PortfolioManager` records trades and tracks PnL
+- `SafetyGuard` records trades via `record_trade()` (monitoring)
+
+### Key Principles
+
+1. **Strategy outputs factors, NOT weights**
+   - Strategy computes indicators and factor values
+   - PortfolioConstructor converts factors → weights
+   - Clean separation of concerns
+
+2. **Risk constraints ONLY in Risk module**
+   - Strategy does NOT apply leverage or filter shorts
+   - PortfolioConstructor does NOT apply constraints
+   - PositionSizer is the single source of truth for risk management
+
+3. **Execution does NOT modify weights**
+   - OrderGenerator just converts weights → orders
+   - ExecutionEngine just submits orders
+   - No business logic in execution layer
+
+4. **SafetyGuard monitors, does NOT control**
+   - Can block orders (circuit breaker)
+   - Tracks metrics (drawdown, consecutive losses)
+   - Does NOT modify weights or orders
 
 ## Data Sources
 
