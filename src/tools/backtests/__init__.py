@@ -2,39 +2,55 @@
 Backtesting and performance analysis tools.
 
 This module provides comprehensive backtesting infrastructure for portfolio strategies:
-- PortfolioBacktest: Simulate trading with transaction costs and rebalancing
+- Backtest: Strategy-based backtesting using live trading pipeline
 - PerformanceMetrics: Comprehensive backtest analysis and attribution
 - Pydantic models: Type-safe data structures for all results
 
-Moved from tools.factors.portfolio (Nov 2025).
+Refactored (Nov 2025) to use Strategy objects and reuse live trading components.
 
 Example:
-    from tools.backtests import PortfolioBacktest, PerformanceMetrics
-    from tools.trading_cost import TransactionCostModel, ConstantSpread
+    from tools.backtests import Backtest, PerformanceMetrics
+    from tools.strategies import FactorStrategy
+    from tools.core.models import RiskConstraints
+    from tools.market_data import BinanceMarketDataProvider
+    from tools.indicators import RSI, ScalarMultiply
+    from tools.indicators.provider import SingleIndicatorProvider
+    from datetime import datetime
+
+    # Create strategy
+    indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
+    provider = SingleIndicatorProvider(indicator)
+    strategy = FactorStrategy(
+        symbols=["BTCUSDT", "ETHUSDT"],
+        indicator_provider=provider
+    )
 
     # Run backtest
-    cost_model = TransactionCostModel(spread=ConstantSpread(10))
-    backtest = PortfolioBacktest(
+    backtest = Backtest(
+        strategy=strategy,
+        risk_constraints=RiskConstraints(max_leverage=1.0, allow_short=False),
         rebalancing_freq='1D',
-        cost_model=cost_model,
         initial_capital=100_000,
     )
 
-    result = backtest.run(prices=price_data, weights=weight_data)
+    result = backtest.run(
+        data_provider=BinanceMarketDataProvider(exchange),
+        start_date=datetime(2024, 1, 1),
+        end_date=datetime(2024, 12, 31),
+        interval='1h',
+        lookback_bars=100,
+    )
 
-    # Type-safe access to results
-    print(f"Final value: ${result.summary.final_value:,.2f}")
-    print(f"Sharpe ratio: {result.summary.sharpe_ratio_annual:.2f}")
-
-    # Comprehensive analysis
-    metrics = PerformanceMetrics(asset_class='crypto')
-    analysis = metrics.compute_all(result.time_series, frequency='1D')
-
-    print(f"Sortino ratio: {analysis.risk.sortino_ratio:.2f}")
-    print(f"Max drawdown: {analysis.drawdown.max_drawdown_pct:.2f}%")
+    # Type-safe access to comprehensive metrics
+    print(f"Total return: {result.summary.returns.total_return_pct:.2f}%")
+    print(f"Sharpe ratio: {result.summary.risk.sharpe_ratio:.2f}")
+    print(f"Max drawdown: {result.summary.drawdown.max_drawdown_pct:.2f}%")
+    print(f"Cost efficiency: {result.summary.cost_efficiency.turnover_efficiency:.4f}")
 """
 
-from tools.backtests.portfolio import PortfolioBacktest
+from tools.backtests.engine import Backtest, PortfolioBacktest
+from tools.backtests.executor import SimulatedExecutor
+from tools.backtests.recorder import BacktestRecorder
 from tools.backtests.metrics import PerformanceMetrics
 from tools.backtests.models import (
     # Backtest results
@@ -53,7 +69,11 @@ from tools.backtests.models import (
 
 __all__ = [
     # Backtest engine
-    "PortfolioBacktest",
+    "Backtest",
+    "PortfolioBacktest",  # Backward compatibility alias
+    # Backtest components
+    "SimulatedExecutor",
+    "BacktestRecorder",
     # Performance analysis
     "PerformanceMetrics",
     # Result models
