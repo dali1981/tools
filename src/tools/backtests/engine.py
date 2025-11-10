@@ -296,7 +296,26 @@ class Backtest:
         end_date: datetime,
         interval: str,
     ) -> pl.DataFrame:
-        """Fetch OHLCV data for multiple symbols."""
+        """
+        Fetch OHLCV data for multiple symbols.
+
+        Note: MarketDataProvider.get_ohlcv() only supports (symbol, interval, limit).
+        We fetch with large limit and filter by date range afterward.
+        """
+        # Calculate required bars for date range
+        # Rough estimate: 1h = 24 bars/day, 5m = 288 bars/day, 1d = 1 bar/day
+        days = (end_date - start_date).days + 1
+        interval_bars_per_day = {
+            "1m": 1440,
+            "5m": 288,
+            "15m": 96,
+            "1h": 24,
+            "4h": 6,
+            "1d": 1,
+        }
+        bars_per_day = interval_bars_per_day.get(interval.lower(), 24)
+        limit = max(days * bars_per_day, 1000)  # At least 1000 bars
+
         dfs = []
 
         for symbol in symbols:
@@ -304,14 +323,21 @@ class Backtest:
                 df = data_provider.get_ohlcv(
                     symbol=symbol,
                     interval=interval,
-                    start_time=start_date,
-                    end_time=end_date,
+                    limit=limit,
                 )
 
                 if df is not None and not df.is_empty():
+                    # Filter by date range
+                    df = df.filter(
+                        (pl.col("timestamp") >= start_date) &
+                        (pl.col("timestamp") <= end_date)
+                    )
+
                     if "symbol" not in df.columns:
                         df = df.with_columns(pl.lit(symbol).alias("symbol"))
-                    dfs.append(df)
+
+                    if not df.is_empty():
+                        dfs.append(df)
 
             except Exception as e:
                 logger.error(f"Failed to fetch data for {symbol}: {e}")
