@@ -52,6 +52,11 @@ from tools.backtests.engine import Backtest, PortfolioBacktest
 from tools.backtests.executor import SimulatedExecutor
 from tools.backtests.recorder import BacktestRecorder
 from tools.backtests.metrics import PerformanceMetrics
+from tools.backtests.utils import validate_symbols
+from tools.backtests.validation import BacktestValidator, BacktestValidationError
+from tools.backtests.data import BacktestDataProvider
+from tools.backtests.scheduler import RebalanceScheduler
+from tools.backtests.pipeline import BacktestPipeline
 from tools.backtests.models import (
     # Backtest results
     BacktestResult,
@@ -71,9 +76,16 @@ __all__ = [
     # Backtest engine
     "Backtest",
     "PortfolioBacktest",  # Backward compatibility alias
-    # Backtest components
+    # Backtest components (NEW - refactored for SOLID principles)
+    "BacktestDataProvider",
+    "RebalanceScheduler",
+    "BacktestPipeline",
+    "BacktestValidator",
     "SimulatedExecutor",
     "BacktestRecorder",
+    # Utilities
+    "validate_symbols",
+    "BacktestValidationError",
     # Performance analysis
     "PerformanceMetrics",
     # Result models

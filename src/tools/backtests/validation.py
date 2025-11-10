@@ -18,6 +18,118 @@ class BacktestValidationError(Exception):
     pass
 
 
+class BacktestValidator:
+    """
+    Orchestrates all validation checks for backtest inputs.
+
+    Single Responsibility: Validate backtest data and configuration.
+
+    Example:
+        >>> validator = BacktestValidator(
+        ...     symbols=["BTCUSDT", "ETHUSDT"],
+        ...     lookback_bars=100,
+        ...     interval='1h'
+        ... )
+        >>> validator.validate_all(prices_df, rebalance_timestamps)
+    """
+
+    def __init__(
+        self,
+        symbols: List[str],
+        lookback_bars: int,
+        interval: str,
+    ):
+        """
+        Initialize backtest validator.
+
+        Args:
+            symbols: List of symbols to validate
+            lookback_bars: Strategy lookback requirement
+            interval: Data interval ('1h', '4h', '1d', etc.)
+        """
+        self.symbols = symbols
+        self.lookback_bars = lookback_bars
+        self.interval = interval
+
+    def validate_all(
+        self,
+        prices_df: pl.DataFrame,
+        rebalance_timestamps: List[datetime],
+    ) -> None:
+        """
+        Perform all validation checks.
+
+        Orchestrates:
+        1. Required columns validation
+        2. Price data validation at rebalance points
+        3. Lookback data validation
+
+        Args:
+            prices_df: Historical price data
+            rebalance_timestamps: List of rebalancing timestamps
+
+        Raises:
+            BacktestValidationError: If any validation fails
+        """
+        logger.debug("Validating backtest inputs...")
+
+        # 1. Check required columns
+        validate_required_columns(prices_df)
+
+        if not rebalance_timestamps:
+            raise BacktestValidationError(
+                "No rebalancing timestamps provided. "
+                "Check date range and rebalancing frequency."
+            )
+
+        rebalance_ts_set = set(rebalance_timestamps)
+
+        # 2. Validate price data at rebalance points
+        validate_price_data(
+            prices_df=prices_df,
+            symbols=self.symbols,
+            rebalance_timestamps=rebalance_ts_set,
+        )
+
+        # 3. Validate sufficient lookback data for strategy
+        first_rebalance = min(rebalance_timestamps)
+        validate_lookback_data(
+            prices_df=prices_df,
+            symbols=self.symbols,
+            first_rebalance=first_rebalance,
+            lookback_bars=self.lookback_bars,
+            interval=self.interval,
+        )
+
+        logger.debug("✓ All validation checks passed")
+
+    def validate_symbol_coverage(
+        self,
+        prices_df: pl.DataFrame,
+        min_coverage: float = 0.95,
+    ) -> List[str]:
+        """
+        Validate symbol data coverage and filter insufficient symbols.
+
+        Args:
+            prices_df: Historical price data
+            min_coverage: Minimum required coverage (0.0 to 1.0)
+
+        Returns:
+            List of symbols with sufficient coverage
+
+        Raises:
+            BacktestValidationError: If no symbols pass validation
+        """
+        return validate_data_availability(
+            prices_df=prices_df,
+            symbols=self.symbols,
+            start_date=prices_df["timestamp"].min(),
+            end_date=prices_df["timestamp"].max(),
+            min_coverage=min_coverage,
+        )
+
+
 def validate_data_availability(
     prices_df: pl.DataFrame,
     symbols: List[str],
