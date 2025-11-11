@@ -298,11 +298,14 @@ class SingleIndicatorProvider(IndicatorProvider):
             computed = self.executor.compute(self.indicator, pd_df)
 
             # Build result DataFrame with timestamp index
+            # Cast timestamp to datetime[ms] for consistency with price data
             result_df = pl.DataFrame({
                 "timestamp": symbol_df["timestamp"].to_list(),
                 "symbol": [symbol] * len(symbol_df),
                 "indicator_value": computed[self.indicator.output_field].tolist(),
-            })
+            }).with_columns([
+                pl.col("timestamp").cast(pl.Datetime("ms"))
+            ])
 
             results.append(result_df)
 

@@ -415,8 +415,10 @@ class Backtest:
         logger.info(f"✓ Indicators computed for {len(indicator_df)} (timestamp, symbol) pairs")
 
         # Filter to rebalance timestamps only
+        # Cast rebalance_timestamps to Series with datetime[ms] for consistency
+        rebalance_ts_series = pl.Series(rebalance_timestamps).cast(pl.Datetime("ms"))
         rebalance_indicator_df = indicator_df.filter(
-            pl.col("timestamp").is_in(rebalance_timestamps)
+            pl.col("timestamp").is_in(rebalance_ts_series)
         )
         logger.info(f"✓ Filtered to {len(rebalance_indicator_df)} rebalance points")
 

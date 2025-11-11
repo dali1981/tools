@@ -172,9 +172,13 @@ class PositionSizer:
         if weights_df.is_empty():
             return weights_df.select(["timestamp", "symbol", "weight"])
 
-        # Join weights with prices
-        constrained_df = weights_df.join(
-            prices_df.select(["timestamp", "symbol", "close"]),
+        # Join weights with prices (cast timestamps to matching precision)
+        constrained_df = weights_df.with_columns([
+            pl.col("timestamp").cast(pl.Datetime("ms"))
+        ]).join(
+            prices_df.select(["timestamp", "symbol", "close"]).with_columns([
+                pl.col("timestamp").cast(pl.Datetime("ms"))
+            ]),
             on=["timestamp", "symbol"],
             how="left"
         )
