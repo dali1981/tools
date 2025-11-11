@@ -5,6 +5,7 @@ Applies leverage limits, short filtering, and position caps to portfolio weights
 """
 from datetime import datetime
 from typing import Dict
+import polars as pl
 
 from tools.core.models import PortfolioWeights, RiskConstraints
 
@@ -141,3 +142,87 @@ class PositionSizer:
                 "final_gross_leverage": sum(abs(w) for w in final_weights.values()),
             }
         )
+
+    def apply_constraints_vectorized(
+        self,
+        weights_df: pl.DataFrame,
+        prices_df: pl.DataFrame,
+        total_capital: float,
+    ) -> pl.DataFrame:
+        """
+        Apply risk constraints to ALL weights at once using table operations.
+
+        True vectorized risk management: operate on full DataFrame instead of looping.
+
+        Args:
+            weights_df: DataFrame with columns (timestamp, symbol, weight)
+            prices_df: DataFrame with columns (timestamp, symbol, close) - price matrix
+            total_capital: Total portfolio capital
+
+        Returns:
+            DataFrame with columns (timestamp, symbol, weight) - constrained weights
+
+        Process (all vectorized):
+        1. Filter shorts if not allowed (WHERE clause)
+        2. Cap individual positions (CLIP operation)
+        3. Scale to max_leverage (group_by timestamp, normalize)
+        4. Filter positions below min_value (WHERE clause)
+        """
+        # Join weights with prices
+        constrained_df = weights_df.join(
+            prices_df.select(["timestamp", "symbol", "close"]),
+            on=["timestamp", "symbol"],
+            how="left"
+        )
+
+        # Step 1: Filter shorts if not allowed (vectorized WHERE)
+        if not self.constraints.allow_short:
+            constrained_df = constrained_df.with_columns([
+                pl.when(pl.col("weight") < 0)
+                  .then(0.0)
+                  .otherwise(pl.col("weight"))
+                  .alias("weight")
+            ])
+
+        # Step 2: Cap individual positions at max_position_pct (vectorized CLIP)
+        constrained_df = constrained_df.with_columns([
+            pl.col("weight").clip(
+                -self.constraints.max_position_pct,
+                self.constraints.max_position_pct
+            ).alias("weight")
+        ])
+
+        # Step 3: Scale to max_leverage (vectorized group_by + normalize)
+        # Calculate gross leverage per timestamp
+        constrained_df = constrained_df.with_columns([
+            pl.col("weight")
+              .abs()
+              .sum()
+              .over("timestamp")
+              .alias("gross_leverage")
+        ])
+
+        # Scale weights to max_leverage
+        constrained_df = constrained_df.with_columns([
+            pl.when(pl.col("gross_leverage") > 0)
+              .then(
+                  pl.col("weight") * self.constraints.max_leverage / pl.col("gross_leverage")
+              )
+              .otherwise(0.0)
+              .alias("weight")
+        ])
+
+        # Step 4: Filter positions below minimum value (vectorized WHERE)
+        constrained_df = constrained_df.with_columns([
+            (pl.col("weight").abs() * total_capital).alias("position_value")
+        ])
+
+        constrained_df = constrained_df.with_columns([
+            pl.when(pl.col("position_value") < self.constraints.min_position_value)
+              .then(0.0)
+              .otherwise(pl.col("weight"))
+              .alias("weight")
+        ])
+
+        # Return final weights (drop intermediate columns)
+        return constrained_df.select(["timestamp", "symbol", "weight"])

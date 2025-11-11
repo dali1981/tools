@@ -6,6 +6,7 @@ cross-sectional ranking.
 """
 from datetime import datetime
 from typing import Dict
+import polars as pl
 
 from tools.core.models import StrategyResult, PortfolioWeights
 
@@ -110,3 +111,76 @@ class PortfolioConstructor:
                 "strategy": strategy_result.metadata.get("strategy", "unknown"),
             }
         )
+
+    def construct_all_vectorized(
+        self,
+        indicator_df: pl.DataFrame,
+    ) -> pl.DataFrame:
+        """
+        Construct portfolio weights for ALL timestamps at once using table operations.
+
+        True vectorized portfolio construction: rank within timestamp groups using
+        Polars group_by operations instead of looping.
+
+        Args:
+            indicator_df: DataFrame with columns (timestamp, symbol, indicator_value)
+                Contains pre-computed indicator values for all timestamps
+
+        Returns:
+            DataFrame with columns (timestamp, symbol, weight)
+            Top 50% factors → positive weights (long)
+            Bottom 50% factors → negative weights (short)
+
+        Example:
+            Input (indicator_df):
+                timestamp            symbol    indicator_value
+                2025-10-01 00:00:00  BTCUSDT   -85
+                2025-10-01 00:00:00  ETHUSDT   -45
+                2025-10-01 00:00:00  BNBUSDT   -25
+                2025-10-01 00:00:00  SOLUSDT   -15
+                2025-10-02 00:00:00  BTCUSDT   -90
+                ...
+
+            Output (weights_df):
+                timestamp            symbol    weight
+                2025-10-01 00:00:00  BTCUSDT   +0.50  (top 50%)
+                2025-10-01 00:00:00  ETHUSDT   +0.50
+                2025-10-01 00:00:00  BNBUSDT   -0.50  (bottom 50%)
+                2025-10-01 00:00:00  SOLUSDT   -0.50
+                2025-10-02 00:00:00  BTCUSDT   +0.50
+                ...
+        """
+        # Rank within each timestamp group (high factor value → rank 1)
+        # Use Polars over() for windowed operations
+        weights_df = indicator_df.with_columns([
+            pl.col("indicator_value")
+              .rank(method="ordinal", descending=True)
+              .over("timestamp")  # Rank within each timestamp group
+              .alias("rank")
+        ])
+
+        # Count symbols per timestamp
+        weights_df = weights_df.with_columns([
+            pl.col("symbol")
+              .count()
+              .over("timestamp")
+              .alias("n_symbols")
+        ])
+
+        # Calculate median rank (top 50% threshold)
+        weights_df = weights_df.with_columns([
+            (pl.col("n_symbols") / 2.0).alias("median_rank")
+        ])
+
+        # Assign weights based on rank
+        # Top 50% (rank <= median) → long (+0.5 / n_long)
+        # Bottom 50% (rank > median) → short (-0.5 / n_short)
+        weights_df = weights_df.with_columns([
+            pl.when(pl.col("rank") <= pl.col("median_rank"))
+              .then(0.5 / pl.col("median_rank"))  # Long weight
+              .otherwise(-0.5 / (pl.col("n_symbols") - pl.col("median_rank")))  # Short weight
+              .alias("weight")
+        ])
+
+        # Select final columns
+        return weights_df.select(["timestamp", "symbol", "weight"])

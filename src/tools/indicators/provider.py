@@ -246,6 +246,79 @@ class SingleIndicatorProvider(IndicatorProvider):
         """
         return self.indicator.get_lookback_bars()
 
+    def compute_all_vectorized(
+        self,
+        prices_df: pl.DataFrame,
+        symbols: list[str],
+    ) -> pl.DataFrame:
+        """
+        Compute indicator for all (timestamp, symbol) pairs at once.
+
+        This is the TRUE vectorized computation: compute indicators on the
+        entire dataset in one pass, not per-timestamp.
+
+        Args:
+            prices_df: Full price data (timestamp, symbol, OHLCV) for entire backtest period
+            symbols: List of symbols to compute for
+
+        Returns:
+            DataFrame with columns: timestamp, symbol, indicator_value
+            One row per (timestamp, symbol) combination
+
+        Example:
+            >>> provider = SingleIndicatorProvider(RSI(period=14))
+            >>> indicator_df = provider.compute_all_vectorized(prices_df, symbols)
+            >>> indicator_df.head()
+            shape: (5, 3)
+            ┌─────────────────────┬──────────┬─────────────────┐
+            │ timestamp           │ symbol   │ indicator_value │
+            │ ---                 │ ---      │ ---             │
+            │ datetime            │ str      │ f64             │
+            ╞═════════════════════╪══════════╪═════════════════╡
+            │ 2025-10-01 00:00:00 │ BTCUSDT  │ 65.4            │
+            │ 2025-10-01 00:00:00 │ ETHUSDT  │ 32.1            │
+            │ ...                 │ ...      │ ...             │
+            └─────────────────────┴──────────┴─────────────────┘
+        """
+        results = []
+
+        # Loop over symbols (small: 20-100), not timestamps (large: 10000+)
+        for symbol in symbols:
+            # Filter to symbol-specific data
+            symbol_df = prices_df.filter(pl.col("symbol") == symbol).sort("timestamp")
+
+            # Skip if no data
+            if symbol_df.is_empty():
+                continue
+
+            # Convert to Pandas (required by current executor)
+            pd_df = symbol_df.to_pandas()
+
+            # Compute indicator on FULL time series for this symbol
+            computed = self.executor.compute(self.indicator, pd_df)
+
+            # Build result DataFrame with timestamp index
+            result_df = pl.DataFrame({
+                "timestamp": symbol_df["timestamp"],
+                "symbol": pl.lit(symbol),
+                "indicator_value": computed[self.indicator.output_field].tolist(),
+            })
+
+            results.append(result_df)
+
+        if not results:
+            # Return empty DataFrame with correct schema
+            return pl.DataFrame(
+                schema={
+                    "timestamp": pl.Datetime,
+                    "symbol": pl.Utf8,
+                    "indicator_value": pl.Float64,
+                }
+            )
+
+        # Concatenate all symbols
+        return pl.concat(results)
+
 
 class MockIndicatorProvider(IndicatorProvider):
     """
