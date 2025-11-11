@@ -167,31 +167,47 @@ class Backtest:
         Run backtest simulation.
 
         Orchestrates all components to execute the backtest:
+        0. Calculate data fetch start (earlier than start_date for lookback)
         1. Fetch data (BacktestDataProvider)
         2. Validate data quality and filter symbols (BacktestValidator)
         3. Generate rebalancing timestamps (RebalanceScheduler)
         4. Execute main loop (iterative or vectorized)
 
         Args:
-            start_date: Start date
-            end_date: End date
+            start_date: Backtest start date (first rebalance point)
+            end_date: Backtest end date
             interval: Data interval ('1h', '4h', '1d')
-            lookback_bars: Lookback bars for strategy
+            lookback_bars: Lookback bars for strategy/indicator computation
 
         Returns:
             BacktestResult with full time series and performance metrics
+
+        Note:
+            The backtest period is from start_date to end_date. However,
+            data will be fetched from an earlier date to provide sufficient
+            lookback data for indicator computation at the first rebalance.
         """
+        # 0. Calculate data fetch start (earlier than backtest start for lookback)
+        from tools.backtests.utils import BacktestDateCalculator
+
+        data_fetch_start = BacktestDateCalculator.calculate_data_fetch_start(
+            backtest_start=start_date,
+            lookback_bars=lookback_bars,
+            interval=interval,
+        )
 
         logger.info(
             f"Starting backtest ({'vectorized' if VECTORIZED else 'iterative'}): "
             f"{start_date.date()} → {end_date.date()} "
-            f"({len(self.symbols)} symbols, interval={interval})"
+            f"(data fetch from {data_fetch_start.date()}, {len(self.symbols)} symbols, "
+            f"interval={interval}, lookback={lookback_bars} bars)"
         )
 
         # 1. Fetch historical data (delegate to BacktestDataProvider)
+        # Fetch from earlier date to include lookback window
         prices_df = self.data_provider.fetch_ohlcv_multi(
             symbols=self.symbols,
-            start_date=start_date,
+            start_date=data_fetch_start,  # Earlier start for lookback
             end_date=end_date,
             interval=interval,
         )
