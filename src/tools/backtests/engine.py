@@ -402,6 +402,11 @@ class Backtest:
         portfolio = PortfolioManager(initial_cash=self.initial_capital, symbols=self.symbols)
         recorder = BacktestRecorder(self.initial_capital)
 
+        # Cast prices_df timestamps to ms for consistent precision throughout
+        prices_df = prices_df.with_columns([
+            pl.col("timestamp").cast(pl.Datetime("ms"))
+        ])
+
         rebalance_ts_set = set(rebalance_timestamps)
         all_timestamps = sorted(prices_df["timestamp"].unique().to_list())
 
