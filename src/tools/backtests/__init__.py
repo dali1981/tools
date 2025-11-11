@@ -2,16 +2,25 @@
 Backtesting and performance analysis tools.
 
 This module provides comprehensive backtesting infrastructure for portfolio strategies:
-- Backtest: Strategy-based backtesting using live trading pipeline
+- Backtest: Strategy-based backtesting using live trading pipeline (dependency injection)
 - PerformanceMetrics: Comprehensive backtest analysis and attribution
 - Pydantic models: Type-safe data structures for all results
 
-Refactored (Nov 2025) to use Strategy objects and reuse live trading components.
+Refactored (Nov 2025) to use dependency injection and RebalanceFrequency enum.
 
 Example:
-    from tools.backtests import Backtest, PerformanceMetrics
+    from tools.backtests import (
+        Backtest,
+        BacktestPipeline,
+        BacktestDataProvider,
+        RebalanceScheduler,
+        SimulatedExecutor,
+    )
     from tools.strategies import FactorStrategy
-    from tools.core.models import RiskConstraints
+    from tools.factors.portfolio import PortfolioConstructor
+    from tools.risk import PositionSizer
+    from tools.execution.core import OrderGenerator
+    from tools.core.models import RiskConstraints, RebalanceFrequency
     from tools.market_data import BinanceMarketDataProvider
     from tools.indicators import RSI, ScalarMultiply
     from tools.indicators.provider import SingleIndicatorProvider
@@ -25,16 +34,31 @@ Example:
         indicator_provider=provider
     )
 
-    # Run backtest
-    backtest = Backtest(
+    # Construct components explicitly
+    symbols = ["BTCUSDT", "ETHUSDT"]
+    pipeline = BacktestPipeline(
         strategy=strategy,
-        risk_constraints=RiskConstraints(max_leverage=1.0, allow_short=False),
-        rebalancing_freq='1D',
+        portfolio_constructor=PortfolioConstructor(),
+        position_sizer=PositionSizer(RiskConstraints(max_leverage=1.0, allow_short=False)),
+        order_generator=OrderGenerator(min_notional=10.0),
+    )
+    scheduler = RebalanceScheduler(RebalanceFrequency.DAILY)  # Enum required
+    data_provider = BacktestDataProvider(BinanceMarketDataProvider(exchange))
+    executor = SimulatedExecutor(cost_bps=10.0, trade_recorder=None)
+
+    # Inject components
+    backtest = Backtest(
+        pipeline=pipeline,
+        scheduler=scheduler,
+        data_provider=data_provider,
+        executor=executor,
+        validator=None,
         initial_capital=100_000,
+        symbols=symbols,
     )
 
+    # Run backtest
     result = backtest.run(
-        data_provider=BinanceMarketDataProvider(exchange),
         start_date=datetime(2024, 1, 1),
         end_date=datetime(2024, 12, 31),
         interval='1h',

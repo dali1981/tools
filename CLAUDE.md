@@ -148,8 +148,14 @@ The library follows a strict pipeline architecture where each module has isolate
 - `get_open_positions_from_exchange()`: Query exchange for actual balances
 - Use cases: Pre-run USDT verification, post-run cleanup, testnet liquidity management
 
-**tools.backtests**: Strategy backtesting engine (NEW - Nov 2025)
-- `Backtest`: Main backtest engine with iterative and vectorized execution modes
+**tools.backtests**: Strategy backtesting engine (Refactored Nov 2025 - dependency injection)
+- `Backtest`: Main backtest engine with dependency injection architecture
+- **Architecture**: Pure orchestrator that composes specialized components:
+  - `BacktestDataProvider`: Fetches historical OHLCV data
+  - `RebalanceScheduler`: Determines rebalancing timestamps based on `RebalanceFrequency` enum
+  - `BacktestPipeline`: Executes Strategy → Factors → Risk → Orders
+  - `SimulatedExecutor`: Executes orders in simulation with transaction costs
+  - `BacktestValidator`: Validates data quality (created in `run()` with lookback_bars)
 - **Validation**: Comprehensive data validation before execution
   - Data availability checks (symbol coverage >= 95%)
   - Price validity at rebalancing points (positive, finite, no NaNs)
@@ -163,24 +169,51 @@ The library follows a strict pipeline architecture where each module has isolate
   - Pre-computing price matrix (pivot once, not per-timestamp)
   - Fast O(1) price lookups instead of DataFrame filtering
   - Batch operations where possible
-- **Usage**:
+- **Usage** (Advanced API - Dependency Injection):
   ```python
-  # Toggle mode in engine.py (module-level flag)
-  # VECTORIZED = False  # Iterative (default)
-  # VECTORIZED = True   # Vectorized (10-20x faster)
-
-  from tools.backtests import Backtest
+  from tools.backtests import (
+      Backtest,
+      BacktestPipeline,
+      BacktestDataProvider,
+      RebalanceScheduler,
+      SimulatedExecutor,
+  )
+  from tools.factors.portfolio import PortfolioConstructor
+  from tools.risk import PositionSizer
+  from tools.execution.core import OrderGenerator
   from tools.core.models import RiskConstraints, RebalanceFrequency
+  from tools.market_data import BinanceMarketDataProvider
 
-  backtest = Backtest(
+  # Construct components explicitly
+  symbols = ["BTCUSDT", "ETHUSDT"]
+
+  pipeline = BacktestPipeline(
       strategy=strategy,
-      risk_constraints=RiskConstraints(...),
-      rebalancing_freq=RebalanceFrequency.DAILY,
-      initial_capital=100_000,
+      portfolio_constructor=PortfolioConstructor(),
+      position_sizer=PositionSizer(RiskConstraints(max_leverage=1.0, allow_short=False)),
+      order_generator=OrderGenerator(min_notional=10.0),
   )
 
-  result = backtest.run(
+  scheduler = RebalanceScheduler(RebalanceFrequency.DAILY)  # Enum required
+
+  market_data = BinanceMarketDataProvider(exchange)
+  data_provider = BacktestDataProvider(market_data)
+
+  executor = SimulatedExecutor(cost_bps=10.0, trade_recorder=None)
+
+  # Inject components
+  backtest = Backtest(
+      pipeline=pipeline,
+      scheduler=scheduler,
       data_provider=data_provider,
+      executor=executor,
+      validator=None,  # Created in run() with lookback_bars
+      initial_capital=100_000,
+      symbols=symbols,
+  )
+
+  # Run backtest
+  result = backtest.run(
       start_date=start,
       end_date=end,
       interval='1h',

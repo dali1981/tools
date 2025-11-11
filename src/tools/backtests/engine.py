@@ -57,13 +57,18 @@ class Backtest:
     - BacktestValidator: Validates data quality
     - BacktestRecorder: Records snapshots and computes metrics
 
-    Example (using factory method):
+    Example (dependency injection):
         >>> from tools.strategies import FactorStrategy
         >>> from tools.indicators import RSI, ScalarMultiply
         >>> from tools.indicators.provider import SingleIndicatorProvider
         >>> from tools.market_data import BinanceMarketDataProvider
         >>> from tools.execution import BinanceExchange
-        >>> from tools.backtests import Backtest
+        >>> from tools.backtests import Backtest, BacktestPipeline, SimulatedExecutor
+        >>> from tools.backtests.data import BacktestDataProvider
+        >>> from tools.backtests.scheduler import RebalanceScheduler
+        >>> from tools.factors.portfolio import PortfolioConstructor
+        >>> from tools.risk import PositionSizer
+        >>> from tools.execution.core import OrderGenerator
         >>> from tools.core.models import RiskConstraints, RebalanceFrequency
         >>>
         >>> # Create strategy
@@ -74,15 +79,29 @@ class Backtest:
         ...     indicator_provider=provider
         ... )
         >>>
-        >>> # Create backtest using factory (recommended)
+        >>> # Construct components explicitly
+        >>> symbols = ["BTCUSDT", "ETHUSDT"]
+        >>> pipeline = BacktestPipeline(
+        ...     strategy=strategy,
+        ...     portfolio_constructor=PortfolioConstructor(),
+        ...     position_sizer=PositionSizer(RiskConstraints(max_leverage=1.0, allow_short=False)),
+        ...     order_generator=OrderGenerator(min_notional=10.0),
+        ... )
+        >>> scheduler = RebalanceScheduler(RebalanceFrequency.DAILY)
         >>> exchange = BinanceExchange(testnet=True, ...)
         >>> market_data = BinanceMarketDataProvider(exchange)
-        >>> backtest = Backtest.create(
-        ...     strategy=strategy,
-        ...     risk_constraints=RiskConstraints(max_leverage=1.0, allow_short=False),
-        ...     rebalancing_freq=RebalanceFrequency.DAILY,
-        ...     data_provider=market_data,
+        >>> data_provider = BacktestDataProvider(market_data)
+        >>> executor = SimulatedExecutor(cost_bps=10.0, trade_recorder=None)
+        >>>
+        >>> # Inject components
+        >>> backtest = Backtest(
+        ...     pipeline=pipeline,
+        ...     scheduler=scheduler,
+        ...     data_provider=data_provider,
+        ...     executor=executor,
+        ...     validator=None,  # Created in run() with lookback_bars
         ...     initial_capital=100_000,
+        ...     symbols=symbols,
         ... )
         >>>
         >>> # Run backtest
@@ -101,149 +120,31 @@ class Backtest:
 
     def __init__(
         self,
-        strategy: Optional[Strategy] = None,
-        risk_constraints: Optional[RiskConstraints] = None,
-        rebalancing_freq: RebalanceFrequency = RebalanceFrequency.DAILY,
-        cost_model: Optional[TransactionCostModel] = None,
-        initial_capital: float = 100_000.0,
-        min_notional: float = 10.0,
-        record_trades: bool = False,
-        # New dependency injection parameters (optional, for advanced use)
-        data_provider: Optional[BacktestDataProvider] = None,
-        scheduler: Optional[RebalanceScheduler] = None,
-        pipeline: Optional[BacktestPipeline] = None,
-        executor: Optional[SimulatedExecutor] = None,
-        validator: Optional[BacktestValidator] = None,
-        symbols: Optional[List[str]] = None,
-    ):
-        """
-        Initialize backtest with backward compatibility.
-
-        **Old API (recommended for most users):**
-        ```python
-        backtest = Backtest(
-            strategy=strategy,
-            risk_constraints=constraints,
-            rebalancing_freq=RebalanceFrequency.DAILY,
-            initial_capital=100_000,
-        )
-        result = backtest.run(data_provider, start_date, end_date, interval, lookback_bars)
-        ```
-
-        **New API (advanced - dependency injection):**
-        ```python
-        backtest = Backtest(
-            data_provider=BacktestDataProvider(...),
-            scheduler=RebalanceScheduler(...),
-            pipeline=BacktestPipeline(...),
-            executor=SimulatedExecutor(...),
-            validator=BacktestValidator(...),
-            initial_capital=100_000,
-            symbols=symbols,
-        )
-        result = backtest.run(start_date, end_date, interval, lookback_bars)
-        ```
-
-        Args:
-            strategy: Trading strategy (old API)
-            risk_constraints: Risk constraints (old API)
-            rebalancing_freq: Rebalancing frequency
-            cost_model: Transaction cost model
-            initial_capital: Starting capital
-            min_notional: Minimum order size
-            record_trades: Whether to record trades
-            data_provider: Data provider (new API, optional)
-            scheduler: Rebalancing scheduler (new API, optional)
-            pipeline: Trading pipeline (new API, optional)
-            executor: Simulated executor (new API, optional)
-            validator: Data validator (new API, optional)
-            symbols: List of symbols (new API, optional)
-        """
-        # Detect which API is being used
-        if strategy is not None:
-            # OLD API: strategy provided
-            self._init_from_strategy(
-                strategy=strategy,
-                risk_constraints=risk_constraints,
-                rebalancing_freq=rebalancing_freq,
-                cost_model=cost_model,
-                initial_capital=initial_capital,
-                min_notional=min_notional,
-                record_trades=record_trades,
-            )
-        elif data_provider is not None:
-            # NEW API: components provided
-            self._init_from_components(
-                data_provider=data_provider,
-                scheduler=scheduler,
-                pipeline=pipeline,
-                executor=executor,
-                validator=validator,
-                initial_capital=initial_capital,
-                symbols=symbols,
-            )
-        else:
-            raise ValueError(
-                "Either provide strategy (old API) or data_provider (new API). "
-                "See docstring for examples."
-            )
-
-    def _init_from_strategy(
-        self,
-        strategy: Strategy,
-        risk_constraints: RiskConstraints,
-        rebalancing_freq: RebalanceFrequency,
-        cost_model: Optional[TransactionCostModel],
-        initial_capital: float,
-        min_notional: float,
-        record_trades: bool,
-    ):
-        """Initialize from strategy (old API)."""
-        symbols = strategy.symbols
-        cost_bps = 10.0
-        if cost_model is not None:
-            if hasattr(cost_model, "spread") and cost_model.spread is not None:
-                if hasattr(cost_model.spread, "spread_bps"):
-                    cost_bps = cost_model.spread.spread_bps
-
-        # Create components (data_provider will be set in run())
-        self.data_provider = None  # Set later in run()
-        self.scheduler = RebalanceScheduler(rebalancing_freq)
-        portfolio_constructor = PortfolioConstructor()
-        position_sizer = PositionSizer(risk_constraints)
-        order_generator = OrderGenerator(min_notional=min_notional)
-        self.pipeline = BacktestPipeline(
-            strategy=strategy,
-            portfolio_constructor=portfolio_constructor,
-            position_sizer=position_sizer,
-            order_generator=order_generator,
-        )
-        trade_recorder = TradeRecorder(db_path=":memory:") if record_trades else None
-        self.executor = SimulatedExecutor(cost_bps=cost_bps, trade_recorder=trade_recorder)
-        self.validator = None
-        self.initial_capital = initial_capital
-        self.symbols = symbols
-
-        logger.info(
-            f"Initialized Backtest "
-            f"(capital=${initial_capital:,.0f}, freq={rebalancing_freq.value}, "
-            f"symbols={len(symbols)})"
-        )
-
-    def _init_from_components(
-        self,
-        data_provider: BacktestDataProvider,
-        scheduler: RebalanceScheduler,
         pipeline: BacktestPipeline,
+        scheduler: RebalanceScheduler,
+        data_provider: BacktestDataProvider,
         executor: SimulatedExecutor,
-        validator: BacktestValidator,
         initial_capital: float,
         symbols: List[str],
+        validator: Optional[BacktestValidator] = None,
     ):
-        """Initialize from components (new API)."""
-        self.data_provider = data_provider
-        self.scheduler = scheduler
+        """
+        Initialize backtest with dependency injection.
+
+        All components must be constructed and configured externally.
+
+        Args:
+            pipeline: Trading pipeline (Strategy → Factors → Risk → Orders)
+            scheduler: Rebalancing scheduler (determines when to rebalance)
+            data_provider: Data provider (fetches historical OHLCV)
+            executor: Simulated executor (executes orders in backtest)
+            initial_capital: Starting capital (USD)
+            symbols: List of symbols to trade
+            validator: Data validator (optional, created in run() if None)
+        """
         self.pipeline = pipeline
+        self.scheduler = scheduler
+        self.data_provider = data_provider
         self.executor = executor
         self.validator = validator
         self.initial_capital = initial_capital
@@ -255,81 +156,12 @@ class Backtest:
             f"symbols={len(symbols)})"
         )
 
-    @classmethod
-    def create(
-        cls,
-        strategy: Strategy,
-        risk_constraints: RiskConstraints,
-        data_provider: MarketDataProvider,
-        rebalancing_freq: RebalanceFrequency = RebalanceFrequency.DAILY,
-        cost_model: Optional[TransactionCostModel] = None,
-        initial_capital: float = 100_000.0,
-        min_notional: float = 10.0,
-        record_trades: bool = False,
-    ) -> "Backtest":
-        """
-        Factory method to create Backtest with sensible defaults.
-
-        Constructs all dependencies and wires them together.
-
-        Args:
-            strategy: Trading strategy
-            risk_constraints: Risk constraints (leverage, shorts, position limits)
-            data_provider: Market data provider
-            rebalancing_freq: Rebalancing frequency (RebalanceFrequency enum)
-            cost_model: Transaction cost model (default: 10 bps constant spread)
-            initial_capital: Starting capital
-            min_notional: Minimum order size (USD)
-            record_trades: Whether to record trades to database
-
-        Returns:
-            Configured Backtest instance
-        """
-        symbols = strategy.symbols
-
-        # Extract cost_bps from cost_model (default: 10 bps)
-        cost_bps = 10.0
-        if cost_model is not None:
-            if hasattr(cost_model, "spread") and cost_model.spread is not None:
-                if hasattr(cost_model.spread, "spread_bps"):
-                    cost_bps = cost_model.spread.spread_bps
-
-        # Create components
-        backtest_data_provider = BacktestDataProvider(data_provider)
-        scheduler = RebalanceScheduler(rebalancing_freq)
-        portfolio_constructor = PortfolioConstructor()
-        position_sizer = PositionSizer(risk_constraints)
-        order_generator = OrderGenerator(min_notional=min_notional)
-        pipeline = BacktestPipeline(
-            strategy=strategy,
-            portfolio_constructor=portfolio_constructor,
-            position_sizer=position_sizer,
-            order_generator=order_generator,
-        )
-        trade_recorder = TradeRecorder(db_path=":memory:") if record_trades else None
-        executor = SimulatedExecutor(cost_bps=cost_bps, trade_recorder=trade_recorder)
-
-        # Validator will be created with lookback_bars in run() since it's not available yet
-        validator = None
-
-        return cls(
-            data_provider=backtest_data_provider,
-            scheduler=scheduler,
-            pipeline=pipeline,
-            executor=executor,
-            validator=validator,  # Will be created in run()
-            initial_capital=initial_capital,
-            symbols=symbols,
-        )
-
     def run(
         self,
-        start_date: datetime = None,
-        end_date: datetime = None,
-        interval: str = None,
-        lookback_bars: int = None,
-        # Backward compatibility: old API passed data_provider as first arg
-        data_provider: Optional[MarketDataProvider] = None,
+        start_date: datetime,
+        end_date: datetime,
+        interval: str,
+        lookback_bars: int,
     ) -> BacktestResult:
         """
         Run backtest simulation.
@@ -341,46 +173,14 @@ class Backtest:
         4. Execute main loop (iterative or vectorized)
 
         Args:
-            start_date: Start date (or data_provider for backward compat)
+            start_date: Start date
             end_date: End date
             interval: Data interval ('1h', '4h', '1d')
             lookback_bars: Lookback bars for strategy
-            data_provider: Market data provider (old API, optional)
 
         Returns:
             BacktestResult with full time series and performance metrics
         """
-        # Backward compatibility: Support old API signature
-        # OLD: run(data_provider, start_date, end_date, interval, lookback_bars)
-        # NEW: run(start_date, end_date, interval, lookback_bars, data_provider=None)
-        if isinstance(start_date, MarketDataProvider):
-            # Old API detected: first arg is data_provider
-            # Reorder arguments: data_provider, start, end, interval, lookback
-            old_data_provider = start_date
-            old_start_date = end_date
-            old_end_date = interval
-            old_interval = lookback_bars
-            old_lookback_bars = data_provider  # This would be 5th positional arg
-
-            # Reassign with correct names
-            data_provider = old_data_provider
-            start_date = old_start_date
-            end_date = old_end_date
-            interval = old_interval
-            lookback_bars = old_lookback_bars
-
-        # Set data_provider if provided (old API)
-        if data_provider is not None:
-            if self.data_provider is None:
-                self.data_provider = BacktestDataProvider(data_provider)
-
-        # Validate data_provider is set
-        if self.data_provider is None:
-            raise ValueError(
-                "No data provider configured. "
-                "Either pass data_provider in run() (old API) "
-                "or use Backtest.create(data_provider=...) (new API)"
-            )
 
         logger.info(
             f"Starting backtest ({'vectorized' if VECTORIZED else 'iterative'}): "
