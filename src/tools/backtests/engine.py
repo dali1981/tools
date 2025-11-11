@@ -457,87 +457,160 @@ class Backtest:
         )
         logger.info(f"✓ Constraints applied")
 
-        # Pre-compute price matrix for fast lookups
-        price_matrix = self.data_provider.get_price_matrix(prices_df, self.symbols)
-
         # ====================================================================
-        # PHASE 2: EXECUTION LOOP (Only through rebalance timestamps)
+        # PHASE 4: PURE VECTORIZED EXECUTION (NO TIMESTAMP LOOP)
         # ====================================================================
 
-        logger.info("Phase 4: Executing orders at rebalance points...")
-        realized_pnl = 0.0
+        logger.info("Phase 4: Computing returns and costs (pure DataFrame operations)...")
 
-        for timestamp in all_timestamps:
-            # Get prices at this timestamp
-            prices = self.data_provider.get_prices_from_matrix(
-                price_matrix, timestamp, self.symbols
-            )
-            is_rebalance = timestamp in rebalance_ts_set
+        # Step 1: Create complete price DataFrame (timestamp, symbol, close)
+        # Select only close prices for return calculations
+        price_df = prices_df.select([
+            pl.col("timestamp"),
+            pl.col("symbol"),
+            pl.col("close").alias("price")
+        ])
 
-            transaction_costs = 0.0
-            turnover = 0.0
-            volume_traded = 0.0
-
-            if is_rebalance:
-                # Extract pre-computed weights at this timestamp (NO COMPUTATION)
-                ts_weights = constrained_weights_df.filter(
-                    pl.col("timestamp") == timestamp
-                )
-
-                if not ts_weights.is_empty():
-                    # Convert to dict for order generation
-                    target_weights_dict = {
-                        row["symbol"]: row["weight"]
-                        for row in ts_weights.iter_rows(named=True)
-                    }
-
-                    # Create PortfolioWeights object (for compatibility with OrderGenerator)
-                    from tools.core.models import PortfolioWeights
-                    target_weights = PortfolioWeights(
-                        weights=target_weights_dict,
-                        timestamp=timestamp,
-                        method="vectorized_backtest",
-                        metadata={}
-                    )
-
-                    # Generate orders (comparing target vs current)
-                    orders = self.pipeline.order_generator.generate_orders(
-                        target_weights=target_weights,
-                        portfolio=portfolio,
-                        prices=prices,
-                        total_capital=portfolio.value(prices),
-                    )
-
-                    # Execute orders
-                    if orders:
-                        metrics = self.executor.execute(orders, portfolio, prices, timestamp)
-                        transaction_costs = metrics["total_costs"]
-                        turnover = metrics["turnover"]
-                        volume_traded = metrics["volume_traded"]
-
-                    # Update realized PnL from trade recorder
-                    if self.executor.trade_recorder:
-                        realized_pnl = self.executor.trade_recorder.get_realized_pnl()
-
-            # Record snapshot
-            recorder.record_snapshot(
-                timestamp=timestamp,
-                portfolio=portfolio,
-                prices=prices,
-                is_rebalance=is_rebalance,
-                transaction_costs=transaction_costs,
-                turnover=turnover,
-                volume_traded=volume_traded,
-                realized_pnl=realized_pnl,
-            )
-
-        logger.info(
-            f"✓ Vectorized backtest complete: {len(all_timestamps)} periods, "
-            f"{len(rebalance_timestamps)} rebalances"
+        # Step 2: Forward-fill weights from rebalance timestamps to ALL timestamps
+        # First, get all (timestamp, symbol) combinations
+        all_ts_symbols = (
+            price_df.select(["timestamp", "symbol"])
+            .unique()
+            .sort(["timestamp", "symbol"])
         )
 
-        # Get results with metrics
-        return recorder.get_results()
+        # Left join weights (only at rebalance timestamps) to all timestamps
+        weights_extended = (
+            all_ts_symbols
+            .join(constrained_weights_df, on=["timestamp", "symbol"], how="left")
+            .sort(["symbol", "timestamp"])
+            # Forward-fill weights within each symbol
+            .with_columns([
+                pl.col("weight").fill_null(strategy="forward").over("symbol")
+            ])
+            # Fill initial NaNs with 0 (before first rebalance)
+            .with_columns([
+                pl.col("weight").fill_null(0.0)
+            ])
+        )
+
+        # Step 3: Join weights with prices
+        position_df = weights_extended.join(price_df, on=["timestamp", "symbol"], how="left")
+
+        # Step 4: Compute position changes (weight deltas) per symbol
+        position_df = position_df.with_columns([
+            # Previous weight (lagged by 1 within each symbol)
+            pl.col("weight").shift(1).over("symbol").alias("prev_weight"),
+            # Previous price (lagged by 1 within each symbol)
+            pl.col("price").shift(1).over("symbol").alias("prev_price"),
+        ])
+
+        # Fill first row with 0 (no previous position)
+        position_df = position_df.with_columns([
+            pl.col("prev_weight").fill_null(0.0),
+            pl.col("prev_price").fill_null(pl.col("price")),  # Use current price for first row
+        ])
+
+        # Step 5: Compute weight changes (turnover in weight space)
+        position_df = position_df.with_columns([
+            (pl.col("weight") - pl.col("prev_weight")).alias("weight_change"),
+        ])
+
+        # Step 6: Mark rebalance timestamps
+        rebalance_ts_series = pl.Series(rebalance_timestamps).cast(pl.Datetime("ms"))
+        position_df = position_df.with_columns([
+            pl.col("timestamp").is_in(rebalance_ts_series).alias("is_rebalance")
+        ])
+
+        # Step 7: Compute costs (only at rebalances)
+        # Cost = |weight_change| × cost_bps (in basis points of portfolio value)
+        cost_bps = self.executor.cost_bps / 10000.0 if hasattr(self.executor, 'cost_bps') else 0.0
+
+        position_df = position_df.with_columns([
+            pl.when(pl.col("is_rebalance"))
+            .then(pl.col("weight_change").abs() * cost_bps)
+            .otherwise(0.0)
+            .alias("cost_pct")  # Cost as % of portfolio value
+        ])
+
+        # Step 8: Compute returns from price changes
+        # Return contribution = prev_weight × (price / prev_price - 1)
+        position_df = position_df.with_columns([
+            (pl.col("prev_weight") * (pl.col("price") / pl.col("prev_price") - 1.0))
+            .alias("return_contribution")
+        ])
+
+        # Step 9: Aggregate by timestamp (sum across symbols)
+        portfolio_ts = (
+            position_df
+            .group_by("timestamp")
+            .agg([
+                pl.col("return_contribution").sum().alias("period_return"),
+                pl.col("cost_pct").sum().alias("transaction_costs_pct"),
+                pl.col("is_rebalance").first().alias("is_rebalance"),  # All same within timestamp
+                pl.col("weight_change").abs().sum().alias("turnover"),  # Sum of absolute weight changes
+            ])
+            .sort("timestamp")
+        )
+
+        # Step 10: Compute cumulative portfolio value
+        # portfolio_value[t] = portfolio_value[t-1] × (1 + period_return[t] - transaction_costs_pct[t])
+        # Using cumulative product of (1 + net_return)
+        portfolio_ts = portfolio_ts.with_columns([
+            (pl.col("period_return") - pl.col("transaction_costs_pct")).alias("net_return")
+        ])
+
+        # Cumulative product: (1 + r1) × (1 + r2) × ... = exp(sum(log(1 + r)))
+        # Or iteratively: portfolio_value = initial_capital × cumprod(1 + net_return)
+        portfolio_ts = portfolio_ts.with_columns([
+            (self.initial_capital * (1.0 + pl.col("net_return")).cum_prod()).alias("portfolio_value")
+        ])
+
+        # Step 11: Convert transaction costs from % to $
+        portfolio_ts = portfolio_ts.with_columns([
+            # Use previous portfolio value for cost calculation (more accurate)
+            (pl.col("transaction_costs_pct") * pl.col("portfolio_value").shift(1).fill_null(self.initial_capital))
+            .alias("transaction_costs")
+        ])
+
+        # Step 12: Compute additional metrics
+        portfolio_ts = portfolio_ts.with_columns([
+            # Cumulative return
+            ((pl.col("portfolio_value") / self.initial_capital) - 1.0).alias("cumulative_return"),
+            # Cash balance (simplified - all value is in positions for this model)
+            (pl.col("portfolio_value") * 0.0).alias("cash_balance"),
+            # Position value = total value (all deployed)
+            pl.col("portfolio_value").alias("position_value"),
+            # Placeholder PnL columns (detailed tracking requires stateful simulation)
+            (pl.col("portfolio_value") - self.initial_capital).alias("unrealized_pnl"),
+            pl.lit(0.0).alias("realized_pnl"),
+            (pl.col("portfolio_value") - self.initial_capital).alias("total_pnl"),
+            # Volume traded (in dollars)
+            (pl.col("turnover") * pl.col("portfolio_value")).alias("volume_traded"),
+        ])
+
+        logger.info(
+            f"✓ Pure vectorized backtest complete: {len(portfolio_ts)} periods, "
+            f"{portfolio_ts['is_rebalance'].sum()} rebalances"
+        )
+
+        # Create BacktestResult directly from portfolio_ts DataFrame
+        from tools.backtests.models import BacktestResult
+        from tools.backtests.metrics import PerformanceMetrics
+
+        # Calculate summary metrics
+        metrics_calculator = PerformanceMetrics(asset_class='crypto')
+        summary_metrics = metrics_calculator.compute_all(
+            results=portfolio_ts,
+            frequency='1h',  # Use interval from backtest
+            initial_capital=self.initial_capital,
+        )
+
+        # Return result
+        return BacktestResult(
+            data=portfolio_ts,
+            summary=summary_metrics,
+        )
 
 
 
