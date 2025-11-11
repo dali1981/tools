@@ -23,7 +23,7 @@ from tools.trading_cost import TransactionCostModel
 from tools.backtests.models import BacktestResult
 from tools.backtests.executor import SimulatedExecutor
 from tools.backtests.recorder import BacktestRecorder
-from tools.backtests.validation import BacktestValidator
+from tools.backtests.validation import BacktestValidator, BacktestValidationError
 from tools.backtests.data import BacktestDataProvider
 from tools.backtests.scheduler import RebalanceScheduler
 from tools.backtests.pipeline import BacktestPipeline
@@ -251,15 +251,24 @@ class Backtest:
             prices_df = prices_df.filter(pl.col("symbol").is_in(valid_symbols))
 
         # 4. Generate rebalancing timestamps (delegate to RebalanceScheduler)
-        rebalance_timestamps = self.scheduler.generate_timestamps(prices_df)
+        candidate_timestamps = self.scheduler.generate_timestamps(prices_df)
 
-        # 5. Validate data quality (delegate to BacktestValidator)
-        self.validator.validate_all(prices_df, rebalance_timestamps)
+        # 5. Validate data quality and filter timestamps (delegate to BacktestValidator)
+        # Returns only timestamps with sufficient lookback data
+        rebalance_timestamps = self.validator.validate_all(prices_df, candidate_timestamps)
 
-        logger.info(
-            f"Validation complete: {len(rebalance_timestamps)} rebalances, "
-            f"{len(self.symbols)} symbols"
-        )
+        if rebalance_timestamps:
+            actual_start = min(rebalance_timestamps)
+            actual_end = max(rebalance_timestamps)
+            logger.info(
+                f"Backtest range: {actual_start} to {actual_end} "
+                f"({len(rebalance_timestamps)} rebalances, {len(self.symbols)} symbols)"
+            )
+        else:
+            raise BacktestValidationError(
+                "No valid rebalancing timestamps after validation. "
+                "Check date range and lookback requirements."
+            )
 
         # 6. Execute main loop (iterative or vectorized)
         if VECTORIZED:

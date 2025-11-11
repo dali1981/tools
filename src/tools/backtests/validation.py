@@ -57,18 +57,21 @@ class BacktestValidator:
         self,
         prices_df: pl.DataFrame,
         rebalance_timestamps: List[datetime],
-    ) -> None:
+    ) -> List[datetime]:
         """
-        Perform all validation checks.
+        Perform all validation checks and filter invalid rebalance timestamps.
 
         Orchestrates:
         1. Required columns validation
-        2. Price data validation at rebalance points
-        3. Lookback data validation
+        2. Lookback data validation (filters timestamps with insufficient lookback)
+        3. Price data validation at remaining rebalance points
 
         Args:
             prices_df: Historical price data
             rebalance_timestamps: List of rebalancing timestamps
+
+        Returns:
+            Filtered list of rebalance timestamps with sufficient lookback data
 
         Raises:
             BacktestValidationError: If any validation fails
@@ -84,26 +87,41 @@ class BacktestValidator:
                 "Check date range and rebalancing frequency."
             )
 
-        rebalance_ts_set = set(rebalance_timestamps)
+        # 2. Filter timestamps without sufficient lookback data
+        valid_rebalance_timestamps = filter_timestamps_with_lookback(
+            prices_df=prices_df,
+            symbols=self.symbols,
+            rebalance_timestamps=rebalance_timestamps,
+            lookback_bars=self.lookback_bars,
+            interval=self.interval,
+        )
 
-        # 2. Validate price data at rebalance points
+        if not valid_rebalance_timestamps:
+            raise BacktestValidationError(
+                f"No valid rebalancing timestamps after lookback filtering. "
+                f"Strategy requires {self.lookback_bars} bars of lookback data. "
+                f"Extend date range or reduce lookback_bars."
+            )
+
+        rebalance_ts_set = set(valid_rebalance_timestamps)
+
+        # 3. Validate price data at rebalance points
         validate_price_data(
             prices_df=prices_df,
             symbols=self.symbols,
             rebalance_timestamps=rebalance_ts_set,
         )
 
-        # 3. Validate sufficient lookback data for strategy
-        first_rebalance = min(rebalance_timestamps)
-        validate_lookback_data(
-            prices_df=prices_df,
-            symbols=self.symbols,
-            first_rebalance=first_rebalance,
-            lookback_bars=self.lookback_bars,
-            interval=self.interval,
-        )
+        removed_count = len(rebalance_timestamps) - len(valid_rebalance_timestamps)
+        if removed_count > 0:
+            first_valid = min(valid_rebalance_timestamps)
+            logger.info(
+                f"Filtered {removed_count} rebalance timestamp(s) with insufficient lookback. "
+                f"Backtest will start at {first_valid}"
+            )
 
         logger.debug("✓ All validation checks passed")
+        return valid_rebalance_timestamps
 
     def validate_symbol_coverage(
         self,
@@ -266,27 +284,27 @@ def validate_price_data(
             )
 
 
-def validate_lookback_data(
+def filter_timestamps_with_lookback(
     prices_df: pl.DataFrame,
     symbols: List[str],
-    first_rebalance: datetime,
+    rebalance_timestamps: List[datetime],
     lookback_bars: int,
     interval: str,
-) -> None:
+) -> List[datetime]:
     """
-    Validate sufficient lookback data for strategy execution.
+    Filter rebalance timestamps to only those with sufficient lookback data.
 
     Args:
         prices_df: Historical price data
         symbols: List of symbols
-        first_rebalance: Timestamp of first rebalancing event
+        rebalance_timestamps: List of candidate rebalancing timestamps
         lookback_bars: Number of lookback bars required by strategy
         interval: Data interval ('1h', '4h', '1d', etc.)
 
-    Raises:
-        BacktestValidationError: If insufficient lookback data
+    Returns:
+        Filtered list of timestamps with sufficient lookback data
     """
-    # Estimate required start time (conservative)
+    # Map intervals to timedeltas
     interval_map = {
         "1m": timedelta(minutes=1),
         "5m": timedelta(minutes=5),
@@ -300,37 +318,47 @@ def validate_lookback_data(
     if interval_delta is None:
         logger.warning(
             f"Unknown interval '{interval}'. Cannot validate lookback data. "
-            f"Proceeding with caution."
+            f"Returning all timestamps."
         )
-        return
+        return rebalance_timestamps
 
-    required_start = first_rebalance - (lookback_bars * interval_delta * 1.5)  # 50% buffer
+    valid_timestamps = []
+    earliest_data = prices_df["timestamp"].min()
 
-    # Check earliest data point
-    earliest_timestamp = prices_df["timestamp"].min()
+    for rebalance_ts in sorted(rebalance_timestamps):
+        # Calculate required lookback start (with 50% buffer for safety)
+        required_start = rebalance_ts - (lookback_bars * interval_delta * 1.5)
 
-    if earliest_timestamp > required_start:
-        shortfall_bars = int((earliest_timestamp - required_start) / interval_delta)
-        logger.warning(
-            f"Insufficient lookback data for first rebalance at {first_rebalance}. "
-            f"Strategy requires {lookback_bars} bars but data starts at {earliest_timestamp} "
-            f"(~{shortfall_bars} bars short). First rebalance may use incomplete data."
-        )
-
-    # Check per-symbol availability
-    for symbol in symbols:
-        symbol_df = prices_df.filter(
-            (pl.col("symbol") == symbol) &
-            (pl.col("timestamp") < first_rebalance)
-        )
-
-        available_bars = len(symbol_df)
-
-        if available_bars < lookback_bars * 0.9:  # Allow 10% tolerance
-            logger.warning(
-                f"{symbol}: Only {available_bars}/{lookback_bars} lookback bars available "
-                f"for first rebalance. Strategy may use incomplete data."
+        # Check if data starts early enough
+        if earliest_data > required_start:
+            logger.debug(
+                f"Skipping rebalance at {rebalance_ts}: insufficient lookback "
+                f"(data starts {earliest_data}, need {required_start})"
             )
+            continue
+
+        # Check per-symbol availability
+        has_sufficient_data = True
+        for symbol in symbols:
+            symbol_df = prices_df.filter(
+                (pl.col("symbol") == symbol) &
+                (pl.col("timestamp") < rebalance_ts)
+            )
+
+            available_bars = len(symbol_df)
+
+            if available_bars < lookback_bars * 0.9:  # 10% tolerance
+                logger.debug(
+                    f"Skipping rebalance at {rebalance_ts}: {symbol} has only "
+                    f"{available_bars}/{lookback_bars} lookback bars"
+                )
+                has_sufficient_data = False
+                break
+
+        if has_sufficient_data:
+            valid_timestamps.append(rebalance_ts)
+
+    return valid_timestamps
 
 
 def validate_data_continuity(
