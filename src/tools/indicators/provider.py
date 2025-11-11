@@ -388,3 +388,39 @@ class MockIndicatorProvider(IndicatorProvider):
             1 (minimal lookback for mocked indicators)
         """
         return 1
+
+    def compute_all_vectorized(
+        self,
+        prices_df: 'pl.DataFrame',
+        symbols: list[str],
+    ) -> 'pl.DataFrame':
+        """
+        Return mock indicator values for all (timestamp, symbol) pairs.
+
+        Args:
+            prices_df: Historical price data with timestamp and symbol columns
+            symbols: List of symbols to compute for
+
+        Returns:
+            DataFrame with columns (timestamp, symbol, indicator_value)
+            If values dict contains (timestamp, symbol) tuples as keys, uses those.
+            Otherwise uses symbol-only keys (same value for all timestamps).
+        """
+        import polars as pl
+
+        # Get unique timestamps from price data
+        timestamps = sorted(prices_df["timestamp"].unique().to_list())
+
+        # Build result rows
+        rows = []
+        for ts in timestamps:
+            for symbol in symbols:
+                # Try (timestamp, symbol) tuple first, fall back to symbol only
+                value = self.values.get((ts, symbol), self.values.get(symbol, 0.0))
+                rows.append({
+                    "timestamp": ts,
+                    "symbol": symbol,
+                    "indicator_value": value,
+                })
+
+        return pl.DataFrame(rows)
