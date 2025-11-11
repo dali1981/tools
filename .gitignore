@@ -45,3 +45,9 @@ env/
 # OS
 .DS_Store
 Thumbs.db
+# Database files
+*.db
+*.sqlite
+
+# CSV data files
+*.csv
