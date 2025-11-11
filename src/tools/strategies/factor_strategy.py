@@ -142,3 +142,20 @@ class FactorStrategy(Strategy):
                 'num_symbols': len(signals),
             }
         )
+
+    def get_required_lookback(self) -> int:
+        """
+        Return the minimum number of bars required for this strategy.
+
+        Delegates to the indicator_provider to determine lookback requirements.
+
+        Returns:
+            Minimum number of bars required for indicator computation
+
+        Example:
+            >>> provider = SingleIndicatorProvider(RSI(period=100))
+            >>> strategy = FactorStrategy(symbols=["BTCUSDT"], indicator_provider=provider)
+            >>> strategy.get_required_lookback()
+            100
+        """
+        return self.indicator_provider.get_required_lookback()

@@ -93,6 +93,46 @@ class Indicator(ABC):
         """
         return self.spec.output_fields[0]
 
+    def get_lookback_bars(self) -> int:
+        """
+        Get the minimum number of historical bars required for valid computation.
+
+        This method determines how many bars of historical data the indicator needs
+        before it can produce valid output. This is used by backtesting systems to
+        ensure sufficient data is fetched before the first strategy execution.
+
+        The default implementation checks for a 'period' parameter in the indicator's
+        spec. Indicators with different requirements should override this method.
+
+        Returns:
+            Number of bars required for valid computation
+
+        Example:
+            >>> rsi = RSI(period=14)
+            >>> rsi.get_lookback_bars()
+            14
+            >>> sma = SMA(period=50)
+            >>> sma.get_lookback_bars()
+            50
+            >>> log_return = LogReturn(period=1)
+            >>> log_return.get_lookback_bars()
+            1
+
+        Note:
+            Indicators that don't have a period parameter (e.g., simple transforms)
+            return 1 by default, indicating they need at least one bar of data.
+        """
+        # Check for 'period' attribute first (most common)
+        if hasattr(self, 'period'):
+            return self.period
+
+        # Check spec params for 'period'
+        if 'period' in self.spec.params:
+            return self.spec.params['period']
+
+        # Default: minimal lookback for indicators without period
+        return 1
+
     @abstractmethod
     def validate_params(self) -> List[str]:
         """

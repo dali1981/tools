@@ -87,6 +87,17 @@ class ScalarMultiply(Indicator):
     def validate_params(self) -> List[str]:
         return []
 
+    def get_lookback_bars(self) -> int:
+        """
+        Delegate to wrapped indicator if source is an indicator.
+
+        Returns the lookback requirement of the wrapped indicator,
+        since ScalarMultiply doesn't add any additional lookback requirement.
+        """
+        if isinstance(self.source, Indicator):
+            return self.source.get_lookback_bars()
+        return 1  # Field reference has no lookback requirement
+
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
         data_with_field, field_name = _resolve_source(self.source, data, engine)
         return engine.multiply_scalar(data_with_field, field_name, self.scalar)
@@ -132,6 +143,12 @@ class Negate(Indicator):
 
     def validate_params(self) -> List[str]:
         return []
+
+    def get_lookback_bars(self) -> int:
+        """Delegate to wrapped indicator if source is an indicator."""
+        if isinstance(self.source, Indicator):
+            return self.source.get_lookback_bars()
+        return 1  # Field reference has no lookback requirement
 
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
         data_with_field, field_name = _resolve_source(self.source, data, engine)
@@ -193,6 +210,12 @@ class Minus(Indicator):
     def validate_params(self) -> List[str]:
         return []
 
+    def get_lookback_bars(self) -> int:
+        """Return maximum lookback required by either source."""
+        lookback1 = self.source1.get_lookback_bars() if isinstance(self.source1, Indicator) else 1
+        lookback2 = self.source2.get_lookback_bars() if isinstance(self.source2, Indicator) else 1
+        return max(lookback1, lookback2)
+
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
         data_with_field1, field1 = _resolve_source(self.source1, data, engine)
         data_with_field2, field2 = _resolve_source(self.source2, data_with_field1, engine)
@@ -248,6 +271,12 @@ class Plus(Indicator):
     def validate_params(self) -> List[str]:
         return []
 
+    def get_lookback_bars(self) -> int:
+        """Return maximum lookback required by either source."""
+        lookback1 = self.source1.get_lookback_bars() if isinstance(self.source1, Indicator) else 1
+        lookback2 = self.source2.get_lookback_bars() if isinstance(self.source2, Indicator) else 1
+        return max(lookback1, lookback2)
+
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
         data_with_field1, field1 = _resolve_source(self.source1, data, engine)
         data_with_field2, field2 = _resolve_source(self.source2, data_with_field1, engine)
@@ -302,6 +331,12 @@ class Times(Indicator):
 
     def validate_params(self) -> List[str]:
         return []
+
+    def get_lookback_bars(self) -> int:
+        """Return maximum lookback required by either source."""
+        lookback1 = self.source1.get_lookback_bars() if isinstance(self.source1, Indicator) else 1
+        lookback2 = self.source2.get_lookback_bars() if isinstance(self.source2, Indicator) else 1
+        return max(lookback1, lookback2)
 
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
         data_with_field1, field1 = _resolve_source(self.source1, data, engine)
@@ -360,6 +395,12 @@ class Divide(Indicator):
 
     def validate_params(self) -> List[str]:
         return []
+
+    def get_lookback_bars(self) -> int:
+        """Return maximum lookback required by either source."""
+        lookback1 = self.source1.get_lookback_bars() if isinstance(self.source1, Indicator) else 1
+        lookback2 = self.source2.get_lookback_bars() if isinstance(self.source2, Indicator) else 1
+        return max(lookback1, lookback2)
 
     def compute(self, data: Any, engine: "ComputeEngine") -> Any:
         data_with_field1, field1 = _resolve_source(self.source1, data, engine)

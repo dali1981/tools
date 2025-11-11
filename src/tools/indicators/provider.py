@@ -79,6 +79,27 @@ class IndicatorProvider(ABC):
         """
         pass
 
+    @abstractmethod
+    def get_required_lookback(self) -> int:
+        """
+        Get the minimum lookback bars required by this provider's indicator(s).
+
+        This method queries the underlying indicator(s) for their lookback
+        requirements. Used by backtest systems to determine how much historical
+        data to fetch before the first strategy execution.
+
+        Returns:
+            Number of bars required for valid indicator computation
+
+        Example:
+            >>> from tools.indicators import RSI, ScalarMultiply
+            >>> indicator = ScalarMultiply(RSI(period=14), -1.0)
+            >>> provider = SingleIndicatorProvider(indicator)
+            >>> provider.get_required_lookback()
+            14
+        """
+        pass
+
 
 class SingleIndicatorProvider(IndicatorProvider):
     """
@@ -208,6 +229,23 @@ class SingleIndicatorProvider(IndicatorProvider):
         else:
             raise ValueError(f"Unknown extraction method: {self.extraction}")
 
+    def get_required_lookback(self) -> int:
+        """
+        Return the lookback requirement of the wrapped indicator.
+
+        Delegates to the indicator's get_lookback_bars() method.
+
+        Returns:
+            Number of bars required for indicator computation
+
+        Example:
+            >>> indicator = RSI(period=14)
+            >>> provider = SingleIndicatorProvider(indicator)
+            >>> provider.get_required_lookback()
+            14
+        """
+        return self.indicator.get_lookback_bars()
+
 
 class MockIndicatorProvider(IndicatorProvider):
     """
@@ -262,3 +300,15 @@ class MockIndicatorProvider(IndicatorProvider):
             {"BTCUSDT": 65.4, "ETHUSDT": 0.0}
         """
         return {symbol: self.values.get(symbol, 0.0) for symbol in symbols}
+
+    def get_required_lookback(self) -> int:
+        """
+        Return minimal lookback for mock provider.
+
+        Mock providers don't need historical data since they return pre-defined
+        values. Returns 1 as the minimum valid lookback.
+
+        Returns:
+            1 (minimal lookback for mocked indicators)
+        """
+        return 1

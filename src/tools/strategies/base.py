@@ -75,3 +75,21 @@ class Strategy(ABC):
             List of trading symbols (e.g., ["BTCUSDT", "ETHUSDT"])
         """
         pass
+
+    @abstractmethod
+    def get_required_lookback(self) -> int:
+        """
+        Return the minimum number of bars required for this strategy.
+
+        This is used by Backtest to determine how much historical data to fetch
+        and validate data sufficiency before execution.
+
+        Returns:
+            Minimum number of bars required (e.g., 100 for a 100-period indicator)
+
+        Example:
+            >>> strategy = FactorStrategy(symbols, indicator_provider)
+            >>> strategy.get_required_lookback()
+            100  # If using 100-period RSI
+        """
+        pass

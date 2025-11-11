@@ -66,9 +66,37 @@ def prepare_price_matrix(
                 pl.col(symbol).fill_null(strategy="forward")
             )
 
-    # Fill any remaining nulls (at start) with 0.0
-    # This shouldn't happen if data is properly validated
-    price_matrix = price_matrix.fill_null(0.0)
+    # Check for any remaining nulls (should not happen if data is properly validated)
+    # DO NOT fill with 0.0 - zero prices will break backtest calculations
+    from tools.backtests.validation import BacktestValidationError
+
+    null_counts = {}
+    for symbol in symbols:
+        if symbol in price_matrix.columns:
+            null_count = price_matrix[symbol].null_count()
+            if null_count > 0:
+                null_counts[symbol] = null_count
+
+    if null_counts:
+        total_nulls = sum(null_counts.values())
+        symbols_affected = list(null_counts.keys())
+        raise BacktestValidationError(
+            f"Price matrix contains {total_nulls} null prices across {len(symbols_affected)} symbols "
+            f"after forward-filling. This indicates missing data at the start of the backtest period. "
+            f"Affected symbols: {symbols_affected}. "
+            f"Cannot run backtest with missing prices (would result in zero prices)."
+        )
+
+    # Validate no zero prices in matrix (would break portfolio calculations)
+    for symbol in symbols:
+        if symbol in price_matrix.columns:
+            zero_count = (price_matrix[symbol] == 0.0).sum()
+            if zero_count > 0:
+                raise BacktestValidationError(
+                    f"Price matrix contains {zero_count} zero prices for {symbol}. "
+                    f"Zero prices are invalid and will break portfolio calculations. "
+                    f"Check data quality and ensure all prices are positive."
+                )
 
     logger.debug(f"✓ Price matrix prepared: {len(price_matrix)} timestamps × {len(symbols)} symbols")
 
@@ -92,22 +120,46 @@ def get_prices_from_matrix(
 
     Returns:
         Dict mapping symbol → price
+
+    Raises:
+        BacktestValidationError: If no prices found or any price is zero/missing
     """
+    from tools.backtests.validation import BacktestValidationError
+
     # Filter to specific timestamp
     row = price_matrix.filter(pl.col("timestamp") == timestamp)
 
     if row.is_empty():
-        logger.warning(f"No prices found for timestamp {timestamp}")
-        return {symbol: 0.0 for symbol in symbols}
+        raise BacktestValidationError(
+            f"No prices found for timestamp {timestamp} in price matrix. "
+            f"This indicates data gap or timestamp mismatch."
+        )
 
     # Extract prices as dict
     prices = {}
+    missing_symbols = []
+
     for symbol in symbols:
-        if symbol in row.columns:
-            prices[symbol] = float(row[symbol][0])
-        else:
-            logger.warning(f"Symbol {symbol} not found in price matrix at {timestamp}")
-            prices[symbol] = 0.0
+        if symbol not in row.columns:
+            missing_symbols.append(symbol)
+            continue
+
+        price = float(row[symbol][0])
+
+        # Validate price is positive
+        if price <= 0:
+            raise BacktestValidationError(
+                f"Invalid price for {symbol} at {timestamp}: {price}. "
+                f"Prices must be positive. Zero prices will break portfolio calculations."
+            )
+
+        prices[symbol] = price
+
+    if missing_symbols:
+        raise BacktestValidationError(
+            f"Symbols {missing_symbols} not found in price matrix at {timestamp}. "
+            f"This indicates incomplete data."
+        )
 
     return prices
 

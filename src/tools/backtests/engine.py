@@ -161,7 +161,7 @@ class Backtest:
         start_date: datetime,
         end_date: datetime,
         interval: str,
-        lookback_bars: int,
+        lookback_bars: Optional[int] = None,
     ) -> BacktestResult:
         """
         Run backtest simulation.
@@ -177,7 +177,8 @@ class Backtest:
             start_date: Backtest start date (first rebalance point)
             end_date: Backtest end date
             interval: Data interval ('1h', '4h', '1d')
-            lookback_bars: Lookback bars for strategy/indicator computation
+            lookback_bars: Lookback bars for strategy/indicator computation.
+                If None, automatically determined from strategy.get_required_lookback()
 
         Returns:
             BacktestResult with full time series and performance metrics
@@ -187,7 +188,12 @@ class Backtest:
             data will be fetched from an earlier date to provide sufficient
             lookback data for indicator computation at the first rebalance.
         """
-        # 0. Calculate data fetch start (earlier than backtest start for lookback)
+        # 0. Determine lookback_bars (from strategy if not provided)
+        if lookback_bars is None:
+            lookback_bars = self.pipeline.strategy.get_required_lookback()
+            logger.info(f"Auto-detected lookback_bars={lookback_bars} from strategy")
+
+        # 1. Calculate data fetch start (earlier than backtest start for lookback)
         from tools.backtests.utils import BacktestDateCalculator
 
         data_fetch_start = BacktestDateCalculator.calculate_data_fetch_start(
