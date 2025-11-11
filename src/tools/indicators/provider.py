@@ -298,13 +298,13 @@ class SingleIndicatorProvider(IndicatorProvider):
             computed = self.executor.compute(self.indicator, pd_df)
 
             # Build result DataFrame with timestamp index
-            # Cast timestamp to datetime[ms] for consistency with price data
+            # Cast timestamp to datetime[ms] for consistency with rebalance timestamps
             result_df = pl.DataFrame({
                 "timestamp": symbol_df["timestamp"].to_list(),
                 "symbol": [symbol] * len(symbol_df),
                 "indicator_value": computed[self.indicator.output_field].tolist(),
             }).with_columns([
-                pl.col("timestamp").cast(pl.Datetime("ms"))
+                pl.col("timestamp").cast(pl.Datetime("ms"))  # Millisecond precision
             ])
 
             results.append(result_df)
@@ -362,7 +362,7 @@ class MockIndicatorProvider(IndicatorProvider):
 
         Args:
             symbols: List of symbols to get values for
-            data_provider: Ignored (not used by mock)
+            data_provider: Used to determine current timestamp (for time-varying mocks)
             lookback_bars: Ignored (not used by mock)
             interval: Ignored (not used by mock)
 
@@ -370,12 +370,54 @@ class MockIndicatorProvider(IndicatorProvider):
             Dictionary with pre-defined values for requested symbols
             If a symbol is not in pre-defined values, returns 0.0
 
+            Supports two value formats:
+            1. Symbol-only: {"BTCUSDT": 65.4} - same value for all timestamps
+            2. Timestamp-aware: {(timestamp, "BTCUSDT"): 65.4} - varies by timestamp
+
         Example:
+            >>> # Symbol-only (constant values)
             >>> provider = MockIndicatorProvider({"BTCUSDT": 65.4})
             >>> provider.get_values(["BTCUSDT", "ETHUSDT"], None)
             {"BTCUSDT": 65.4, "ETHUSDT": 0.0}
+
+            >>> # Timestamp-aware (time-varying values)
+            >>> import polars as pl
+            >>> from datetime import datetime
+            >>> ts = datetime(2025, 1, 1)
+            >>> provider = MockIndicatorProvider({(ts, "BTCUSDT"): 65.4})
+            >>> # Fetch latest timestamp from data provider
+            >>> provider.get_values(["BTCUSDT"], data_provider, interval="1h")
+            {"BTCUSDT": 65.4}
         """
-        return {symbol: self.values.get(symbol, 0.0) for symbol in symbols}
+        # Try to determine current timestamp from data provider
+        current_timestamp = None
+        if data_provider is not None:
+            try:
+                # Fetch recent data to get latest timestamp
+                df = data_provider.get_ohlcv_multi(
+                    symbols=symbols,
+                    interval=interval,
+                    limit=1,  # Just need latest timestamp
+                )
+                if not df.is_empty():
+                    current_timestamp = df["timestamp"].max()
+            except Exception:
+                pass  # If fetch fails, fall back to symbol-only lookup
+
+        # Look up values with timestamp-aware keys first, fall back to symbol-only
+        result = {}
+        for symbol in symbols:
+            if current_timestamp is not None:
+                # Try (timestamp, symbol) tuple first
+                value = self.values.get((current_timestamp, symbol))
+                if value is not None:
+                    result[symbol] = value
+                    continue
+
+            # Fall back to symbol-only lookup
+            result[symbol] = self.values.get(symbol, 0.0)
+
+        return result
 
     def get_required_lookback(self) -> int:
         """
@@ -423,4 +465,10 @@ class MockIndicatorProvider(IndicatorProvider):
                     "indicator_value": value,
                 })
 
-        return pl.DataFrame(rows)
+        # Cast timestamp to datetime[ms] for consistency with rebalance timestamps
+        result_df = pl.DataFrame(rows)
+        if not result_df.is_empty():
+            result_df = result_df.with_columns([
+                pl.col("timestamp").cast(pl.Datetime("ms"))
+            ])
+        return result_df
