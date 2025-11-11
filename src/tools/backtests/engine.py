@@ -8,14 +8,14 @@ Refactored (Nov 2025) to follow SOLID principles with clear component boundaries
 """
 
 import logging
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Union
 from datetime import datetime
 import polars as pl
 
 from tools.strategies.base import Strategy
 from tools.factors.portfolio.constructor import PortfolioConstructor
 from tools.risk.position_sizer import PositionSizer
-from tools.core.models import RiskConstraints, RebalanceFrequency
+from tools.core.models import RiskConstraints, RebalanceFrequency, DataInterval
 from tools.execution.core.order_generator import OrderGenerator
 from tools.portfolio import PortfolioManager
 from tools.portfolio.recorder import TradeRecorder
@@ -160,7 +160,7 @@ class Backtest:
         self,
         start_date: datetime,
         end_date: datetime,
-        interval: str,
+        interval: Union[str, DataInterval],
         lookback_bars: Optional[int] = None,
     ) -> BacktestResult:
         """
@@ -176,7 +176,7 @@ class Backtest:
         Args:
             start_date: Backtest start date (first rebalance point)
             end_date: Backtest end date
-            interval: Data interval ('1h', '4h', '1d')
+            interval: Data interval (DataInterval enum or string like '1h', '4h', '1d')
             lookback_bars: Lookback bars for strategy/indicator computation.
                 If None, automatically determined from strategy.get_required_lookback()
 
@@ -290,7 +290,7 @@ class Backtest:
     def _run_iterative(
         self,
         prices_df: pl.DataFrame,
-        interval: str,
+        interval: Union[str, DataInterval],
         lookback_bars: int,
         rebalance_timestamps: List[datetime],
     ) -> BacktestResult:
@@ -376,7 +376,7 @@ class Backtest:
     def _run_vectorized(
         self,
         prices_df: pl.DataFrame,
-        interval: str,
+        interval: Union[str, DataInterval],
         lookback_bars: int,
         rebalance_timestamps: List[datetime],
     ) -> BacktestResult:

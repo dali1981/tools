@@ -94,6 +94,128 @@ class RebalanceFrequency(str, Enum):
 
 
 # ============================================================================
+# Data Interval Enum
+# ============================================================================
+
+
+class DataInterval(str, Enum):
+    """
+    OHLCV data bar intervals for market data fetching and indicator computation.
+
+    Uses Binance API format internally (e.g., '1m', '5m', '1h', '1d').
+    Provides type safety for interval parameters throughout the codebase.
+
+    Distinct from RebalanceFrequency:
+    - DataInterval: Granularity of OHLCV bars (data resolution)
+    - RebalanceFrequency: How often to execute strategy and rebalance portfolio
+
+    Example:
+        >>> # Fetch 5-minute bars but rebalance every 15 minutes
+        >>> interval = DataInterval.MIN_5
+        >>> frequency = RebalanceFrequency.MIN_15
+    """
+
+    # Minute intervals
+    MIN_1 = "1m"
+    MIN_5 = "5m"
+    MIN_15 = "15m"
+    MIN_30 = "30m"
+
+    # Hour intervals
+    HOUR_1 = "1h"
+    HOUR_4 = "4h"
+    HOUR_12 = "12h"
+
+    # Day/Week intervals
+    DAILY = "1d"
+    WEEKLY = "1w"
+
+    def to_timedelta(self) -> timedelta:
+        """
+        Convert interval to timedelta for time calculations.
+
+        Used by validation and scheduler for lookback calculations.
+
+        Returns:
+            timedelta: Duration of one bar
+
+        Example:
+            >>> DataInterval.MIN_5.to_timedelta()
+            timedelta(minutes=5)
+        """
+        interval_map = {
+            DataInterval.MIN_1: timedelta(minutes=1),
+            DataInterval.MIN_5: timedelta(minutes=5),
+            DataInterval.MIN_15: timedelta(minutes=15),
+            DataInterval.MIN_30: timedelta(minutes=30),
+            DataInterval.HOUR_1: timedelta(hours=1),
+            DataInterval.HOUR_4: timedelta(hours=4),
+            DataInterval.HOUR_12: timedelta(hours=12),
+            DataInterval.DAILY: timedelta(days=1),
+            DataInterval.WEEKLY: timedelta(weeks=1),
+        }
+        return interval_map[self]
+
+    def to_minutes(self) -> int:
+        """
+        Convert interval to minutes for Binance API limit calculations.
+
+        Used by BacktestDateCalculator to compute required data fetch limits.
+
+        Returns:
+            int: Number of minutes in one bar
+
+        Example:
+            >>> DataInterval.HOUR_1.to_minutes()
+            60
+        """
+        minutes_map = {
+            DataInterval.MIN_1: 1,
+            DataInterval.MIN_5: 5,
+            DataInterval.MIN_15: 15,
+            DataInterval.MIN_30: 30,
+            DataInterval.HOUR_1: 60,
+            DataInterval.HOUR_4: 240,
+            DataInterval.HOUR_12: 720,
+            DataInterval.DAILY: 1440,
+            DataInterval.WEEKLY: 10080,
+        }
+        return minutes_map[self]
+
+    @classmethod
+    def from_string(cls, interval: str) -> "DataInterval":
+        """
+        Convert string interval to DataInterval enum.
+
+        Provides backward compatibility with string-based intervals.
+
+        Args:
+            interval: String interval ('1m', '5m', '1h', etc.)
+
+        Returns:
+            DataInterval enum value
+
+        Raises:
+            ValueError: If interval string is not recognized
+
+        Example:
+            >>> DataInterval.from_string('5m')
+            <DataInterval.MIN_5: '5m'>
+        """
+        # Normalize case (accept '1D' or '1d')
+        normalized = interval.lower()
+
+        for member in cls:
+            if member.value.lower() == normalized:
+                return member
+
+        raise ValueError(
+            f"Unknown interval '{interval}'. "
+            f"Valid intervals: {', '.join(m.value for m in cls)}"
+        )
+
+
+# ============================================================================
 # Strategy Models
 # ============================================================================
 

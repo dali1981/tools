@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 import polars as pl
 
 from tools.market_data import MarketDataProvider
+from tools.core.models import DataInterval
 
 logger = logging.getLogger(__name__)
 
@@ -186,24 +187,12 @@ class BacktestDateCalculator:
     Single Responsibility: Date calculations for backtest data fetching.
     """
 
-    INTERVAL_MINUTES = {
-        '1m': 1,
-        '5m': 5,
-        '15m': 15,
-        '30m': 30,
-        '1h': 60,
-        '4h': 240,
-        '12h': 720,
-        '1d': 1440,
-        '1D': 1440,  # Alias for daily
-    }
-
     @classmethod
     def calculate_data_fetch_start(
         cls,
         backtest_start: datetime,
         lookback_bars: int,
-        interval: str,
+        interval: Union[str, DataInterval],
         buffer_multiplier: float = 1.5,
     ) -> datetime:
         """
@@ -216,7 +205,7 @@ class BacktestDateCalculator:
         Args:
             backtest_start: When the backtest period begins (first rebalance)
             lookback_bars: Number of bars needed for indicator computation
-            interval: Data interval ('5m', '1h', '1d', etc.)
+            interval: Data interval (DataInterval enum or string like '5m', '1h', '1d')
             buffer_multiplier: Safety buffer multiplier (default 1.5x)
                              Provides cushion for weekends, gaps, etc.
 
@@ -228,22 +217,23 @@ class BacktestDateCalculator:
 
         Example:
             >>> from datetime import datetime
+            >>> from tools.core.models import DataInterval
             >>> calc = BacktestDateCalculator
             >>>
             >>> # Backtest starts Oct 25, needs 100 bars of 5m data
             >>> data_start = calc.calculate_data_fetch_start(
             ...     backtest_start=datetime(2025, 10, 25),
             ...     lookback_bars=100,
-            ...     interval='5m',
+            ...     interval=DataInterval.MIN_5,  # Or '5m'
             ... )
             >>> # Returns Oct 24 ~11:30 (100 bars * 5min * 1.5 buffer = 750min earlier)
         """
-        minutes = cls.INTERVAL_MINUTES.get(interval)
-        if minutes is None:
-            raise ValueError(
-                f"Unknown interval: '{interval}'. "
-                f"Supported intervals: {list(cls.INTERVAL_MINUTES.keys())}"
-            )
+        # Convert string to DataInterval if needed
+        if isinstance(interval, str):
+            interval = DataInterval.from_string(interval)
+
+        # Get minutes from enum
+        minutes = interval.to_minutes()
 
         # Calculate lookback window in minutes with buffer
         lookback_minutes = int(lookback_bars * minutes * buffer_multiplier)

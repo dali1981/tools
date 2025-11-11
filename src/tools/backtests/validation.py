@@ -7,10 +7,11 @@ prevent silent failures during backtest execution.
 
 import logging
 from datetime import datetime, timedelta
-from typing import List, Set
+from typing import List, Set, Union
 import polars as pl
 
 from tools.backtests.utils import convert_datetimes_to_polars_series
+from tools.core.models import DataInterval
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class BacktestValidator:
         self,
         symbols: List[str],
         lookback_bars: int,
-        interval: str,
+        interval: Union[str, DataInterval],
     ):
         """
         Initialize backtest validator.
@@ -47,7 +48,7 @@ class BacktestValidator:
         Args:
             symbols: List of symbols to validate
             lookback_bars: Strategy lookback requirement
-            interval: Data interval ('1h', '4h', '1d', etc.)
+            interval: Data interval (DataInterval enum or string like '1h', '4h', '1d')
         """
         self.symbols = symbols
         self.lookback_bars = lookback_bars
@@ -289,7 +290,7 @@ def filter_timestamps_with_lookback(
     symbols: List[str],
     rebalance_timestamps: List[datetime],
     lookback_bars: int,
-    interval: str,
+    interval: Union[str, DataInterval],
 ) -> List[datetime]:
     """
     Filter rebalance timestamps to only those with sufficient lookback data.
@@ -299,28 +300,21 @@ def filter_timestamps_with_lookback(
         symbols: List of symbols
         rebalance_timestamps: List of candidate rebalancing timestamps
         lookback_bars: Number of lookback bars required by strategy
-        interval: Data interval ('1h', '4h', '1d', etc.)
+        interval: Data interval (DataInterval enum or string like '1h', '4h', '1d')
 
     Returns:
         Filtered list of timestamps with sufficient lookback data
     """
-    # Map intervals to timedeltas
-    interval_map = {
-        "1m": timedelta(minutes=1),
-        "5m": timedelta(minutes=5),
-        "15m": timedelta(minutes=15),
-        "1h": timedelta(hours=1),
-        "4h": timedelta(hours=4),
-        "1d": timedelta(days=1),
-    }
+    # Convert string to DataInterval if needed
+    if isinstance(interval, str):
+        try:
+            interval = DataInterval.from_string(interval)
+        except ValueError as e:
+            logger.warning(f"{e}. Cannot validate lookback data. Returning all timestamps.")
+            return rebalance_timestamps
 
-    interval_delta = interval_map.get(interval.lower())
-    if interval_delta is None:
-        logger.warning(
-            f"Unknown interval '{interval}'. Cannot validate lookback data. "
-            f"Returning all timestamps."
-        )
-        return rebalance_timestamps
+    # Get timedelta from enum
+    interval_delta = interval.to_timedelta()
 
     valid_timestamps = []
     earliest_data = prices_df["timestamp"].min()
@@ -364,7 +358,7 @@ def filter_timestamps_with_lookback(
 def validate_data_continuity(
     prices_df: pl.DataFrame,
     symbols: List[str],
-    interval: str,
+    interval: Union[str, DataInterval],
 ) -> None:
     """
     Validate data continuity (detect gaps in time series).
@@ -372,22 +366,18 @@ def validate_data_continuity(
     Args:
         prices_df: Historical price data
         symbols: List of symbols
-        interval: Data interval
+        interval: Data interval (DataInterval enum or string)
 
     Note: Logs warnings for large gaps but doesn't raise errors
     """
-    interval_map = {
-        "1m": timedelta(minutes=1),
-        "5m": timedelta(minutes=5),
-        "15m": timedelta(minutes=15),
-        "1h": timedelta(hours=1),
-        "4h": timedelta(hours=4),
-        "1d": timedelta(days=1),
-    }
+    # Convert string to DataInterval if needed
+    if isinstance(interval, str):
+        try:
+            interval = DataInterval.from_string(interval)
+        except ValueError:
+            return  # Cannot validate without known interval
 
-    interval_delta = interval_map.get(interval.lower())
-    if interval_delta is None:
-        return  # Cannot validate without known interval
+    interval_delta = interval.to_timedelta()
 
     max_gap_threshold = interval_delta * 3  # Allow 3x normal interval
 
