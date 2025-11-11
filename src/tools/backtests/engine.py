@@ -35,9 +35,20 @@ logger = logging.getLogger(__name__)
 # Execution Mode Configuration
 # ============================================================================
 
-# Toggle between iterative (loop-based) and vectorized (DataFrame-based) execution
-# Both modes produce identical results but vectorized is 10-20x faster
-VECTORIZED = True  # Set to True to enable vectorized mode
+# Toggle between iterative (loop-based) and vectorized (pure DataFrame) execution
+#
+# Iterative mode (VECTORIZED = False):
+#   - Loops through each timestamp, simulating stateful portfolio updates
+#   - Clear, easy to understand, matches live trading exactly
+#   - Suitable for small backtests (<1000 timestamps)
+#
+# Vectorized mode (VECTORIZED = True):
+#   - Uses pure Polars DataFrame operations (forward-fill, shift, cumsum)
+#   - NO timestamp loop - entire backtest computed in ~10 operations
+#   - 10-20x faster for large backtests (10k+ timestamps)
+#   - Produces identical results to iterative mode (verified by tests)
+#
+VECTORIZED = True  # Set to True to enable pure DataFrame vectorization
 
 
 class Backtest:
@@ -381,13 +392,18 @@ class Backtest:
         rebalance_timestamps: List[datetime],
     ) -> BacktestResult:
         """
-        Run backtest using TRUE vectorized execution.
+        Run backtest using pure DataFrame vectorization (NO timestamp loop).
 
-        Achieves 100-1000x speedup by:
-        1. Pre-computing indicators on FULL dataset (once, not per-timestamp)
-        2. Computing weights for all timestamps using table operations
-        3. Applying risk constraints vectorized
-        4. Only looping through rebalance timestamps for order execution
+        Achieves 10-20x speedup by eliminating the timestamp loop entirely:
+        1. Pre-compute indicators on FULL dataset (vectorized by symbol)
+        2. Compute weights for all rebalance timestamps (vectorized ranking)
+        3. Apply risk constraints (vectorized operations)
+        4. Forward-fill weights to ALL timestamps
+        5. Compute position changes using .shift() window functions
+        6. Calculate costs and returns using DataFrame operations
+        7. Compute portfolio value using cumulative product
+
+        The entire backtest is computed in ~10 Polars operations with NO loops.
 
         Args:
             prices_df: Historical price data (validated)
