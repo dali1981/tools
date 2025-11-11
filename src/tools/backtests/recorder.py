@@ -67,13 +67,9 @@ class BacktestRecorder:
         else:
             period_return = 0.0
 
-        # Compute unrealized PnL
-        unrealized_pnl = sum(
-            (prices.get(symbol, 0) - portfolio.entry_prices[symbol])
-            * portfolio.positions[symbol]
-            for symbol in portfolio.positions
-            if portfolio.positions[symbol] > 0
-        )
+        # Compute unrealized PnL for rebalanced portfolio
+        # (total value - initial capital, not per-position entry prices)
+        unrealized_pnl = portfolio_value - self.initial_capital
 
         self.snapshots.append({
             "timestamp": timestamp,
@@ -110,7 +106,12 @@ class BacktestRecorder:
         results_df = pl.DataFrame(self.snapshots)
 
         # Compute performance metrics
-        summary = PerformanceMetrics.compute(results_df, self.initial_capital)
+        metrics_calculator = PerformanceMetrics(asset_class='crypto')
+        summary = metrics_calculator.compute_all(
+            results=results_df,
+            frequency='1D',  # Default rebalancing frequency
+            initial_capital=self.initial_capital,
+        )
 
         return BacktestResult(
             data=results_df,

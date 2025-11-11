@@ -14,7 +14,7 @@ Example:
     >>> portfolio = PortfolioManager(initial_cash=10000, symbols=["BTCUSDT", "ETHUSDT"])
     >>>
     >>> # Update position (called by executor)
-    >>> portfolio.update_position("BTCUSDT", 0.1, 67000)
+    >>> portfolio.update_position("BTCUSDT", 0.1)
     >>> portfolio.cash -= (0.1 * 67000 + commission)
     >>>
     >>> # Get value

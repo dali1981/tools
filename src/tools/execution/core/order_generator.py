@@ -114,8 +114,7 @@ class OrderGenerator:
                 continue
 
             # Current position
-            current_position = portfolio.positions.get(symbol, {})
-            current_quantity = current_position.get("quantity", 0.0)
+            current_quantity = portfolio.positions.get(symbol)
 
             # Target quantity
             target_value = target_weight * total_capital
@@ -157,17 +156,18 @@ class OrderGenerator:
                 rounded_quantity = round(abs(delta_quantity), 3)
 
             # Create typed MarketOrder
-            order = MarketOrder(
-                symbol=symbol,
-                side=side,
-                quantity=rounded_quantity,
-            )
+            if rounded_quantity > 0:
+                order = MarketOrder(
+                    symbol=symbol,
+                    side=side,
+                    quantity=rounded_quantity,
+                )
 
-            orders.append(order)
+                orders.append(order)
 
-            logger.info(
-                f"Generated order: {side.value} {rounded_quantity} {symbol} "
-                f"(current: {current_quantity:.3f}, target: {target_quantity:.3f})"
-            )
+                logger.info(
+                    f"Generated order: {side.value} {rounded_quantity} {symbol} "
+                    f"(current: {current_quantity:.3f}, target: {target_quantity:.3f})"
+                )
 
         return orders

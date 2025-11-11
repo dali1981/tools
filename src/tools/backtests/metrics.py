@@ -11,6 +11,7 @@ This module provides comprehensive metrics for portfolio backtests including:
 For simple live trading metrics, use tools.metrics.portfolio.PortfolioMetrics instead.
 
 Moved from tools.factors.portfolio.metrics (Nov 2025).
+Refactored to use shared CommonMetrics (Nov 2025) - eliminates code duplication.
 """
 from typing import Dict, List, Optional
 import polars as pl
@@ -26,6 +27,7 @@ from tools.backtests.models import (
     GrossVsNetMetrics,
     VolumeMetrics,
 )
+from tools.metrics.common import CommonMetrics, AnnualizationFactors
 
 
 class PerformanceMetrics:
@@ -60,33 +62,6 @@ class PerformanceMetrics:
                 - forex: 260 days/year (weekday trading)
         """
         self.asset_class = asset_class
-
-        # Annualization factors by asset class
-        self.annualization_factors_map = {
-            'crypto': {
-                "1min": 365 * 24 * 60,
-                "5min": 365 * 24 * 12,
-                "1H": 365 * 24,
-                "1D": 365,
-                "1W": 52,
-            },
-            'equity': {
-                "1min": 252 * 6.5 * 60,  # 6.5 hour trading day
-                "5min": 252 * 6.5 * 12,
-                "1H": 252 * 6.5,
-                "1D": 252,
-                "1W": 52,
-            },
-            'forex': {
-                "1min": 260 * 24 * 60,
-                "5min": 260 * 24 * 12,
-                "1H": 260 * 24,
-                "1D": 260,
-                "1W": 52,
-            }
-        }
-
-        self.annualization_factors = self.annualization_factors_map[asset_class]
 
     def compute_all(
         self,
@@ -131,16 +106,24 @@ class PerformanceMetrics:
         # Actually, don't filter - zero returns are valid (e.g., no positions)
         # The old code filtered returns which broke array alignment
 
-        # Returns metrics
-        returns_metrics = self._compute_returns_metrics(returns, frequency)
-
-        # Risk metrics
-        risk_metrics = self._compute_risk_metrics(
-            returns, portfolio_values, frequency, risk_free_rate
+        # Use CommonMetrics for shared computation logic (eliminates duplication)
+        returns_metrics = CommonMetrics.compute_return_metrics(
+            returns=returns,
+            frequency=frequency,
+            asset_class=self.asset_class
         )
 
-        # Drawdown metrics
-        drawdown_metrics = self._compute_drawdown_metrics(portfolio_values)
+        risk_metrics = CommonMetrics.compute_risk_metrics(
+            returns=returns,
+            portfolio_values=portfolio_values,
+            frequency=frequency,
+            risk_free_rate=risk_free_rate,
+            asset_class=self.asset_class
+        )
+
+        drawdown_metrics = CommonMetrics.compute_drawdown_metrics(
+            portfolio_values=portfolio_values
+        )
 
         # Transaction metrics (basic)
         # Use provided initial_capital or infer from first portfolio value
@@ -174,142 +157,9 @@ class PerformanceMetrics:
             volume=volume_metrics,
         )
 
-    def _compute_returns_metrics(
-        self, returns: np.ndarray, frequency: str
-    ) -> ReturnMetrics:
-        """Compute return metrics."""
-        if len(returns) == 0:
-            return ReturnMetrics(
-                mean_return=0.0,
-                median_return=0.0,
-                std_return=0.0,
-                total_return=0.0,
-                total_return_pct=0.0,
-                annualized_return=0.0,
-                annualized_return_pct=0.0,
-            )
-
-        mean_return = np.mean(returns)
-        median_return = np.median(returns)
-        std_return = np.std(returns, ddof=1)
-        total_return = np.prod(1 + returns) - 1
-
-        # Annualize using geometric mean (correct compounding)
-        annualization = self.annualization_factors.get(frequency, 365)
-        n_periods = len(returns)
-        annualized_return = (1 + total_return) ** (annualization / n_periods) - 1
-
-        return ReturnMetrics(
-            mean_return=mean_return,
-            median_return=median_return,
-            std_return=std_return,
-            total_return=total_return,
-            total_return_pct=total_return * 100,
-            annualized_return=annualized_return,
-            annualized_return_pct=annualized_return * 100,
-        )
-
-    def _compute_risk_metrics(
-        self,
-        returns: np.ndarray,
-        portfolio_values: np.ndarray,
-        frequency: str,
-        risk_free_rate: float,
-    ) -> RiskMetrics:
-        """Compute risk metrics."""
-        if len(returns) == 0:
-            return RiskMetrics(
-                volatility=0.0,
-                annualized_volatility=0.0,
-                annualized_volatility_pct=0.0,
-                sharpe_ratio=0.0,
-                sortino_ratio=0.0,
-                calmar_ratio=0.0,
-            )
-
-        # Volatility
-        volatility = np.std(returns, ddof=1)
-        annualization = self.annualization_factors.get(frequency, 252)
-        annualized_volatility = volatility * np.sqrt(annualization)
-
-        # Sharpe ratio
-        mean_return = np.mean(returns)
-        excess_return = mean_return - risk_free_rate / annualization
-        sharpe_ratio = (
-            (excess_return / volatility * np.sqrt(annualization))
-            if volatility > 0
-            else 0.0
-        )
-
-        # Sortino ratio (downside deviation)
-        downside_returns = returns[returns < 0]
-        downside_std = (
-            np.std(downside_returns, ddof=1) if len(downside_returns) > 0 else 0.0
-        )
-        sortino_ratio = (
-            (excess_return / downside_std * np.sqrt(annualization))
-            if downside_std > 0
-            else 0.0
-        )
-
-        # Calmar ratio (return / max drawdown)
-        cumulative_values = portfolio_values
-        running_max = np.maximum.accumulate(cumulative_values)
-        drawdowns = (cumulative_values - running_max) / running_max
-        max_drawdown = abs(np.min(drawdowns))
-
-        # Use correct annualized return calculation
-        total_return = np.prod(1 + returns) - 1
-        n_periods = len(returns)
-        annualized_return = (1 + total_return) ** (annualization / n_periods) - 1
-        calmar_ratio = annualized_return / max_drawdown if max_drawdown > 0 else 0.0
-
-        return RiskMetrics(
-            volatility=volatility,
-            annualized_volatility=annualized_volatility,
-            annualized_volatility_pct=annualized_volatility * 100,
-            sharpe_ratio=sharpe_ratio,
-            sortino_ratio=sortino_ratio,
-            calmar_ratio=calmar_ratio,
-        )
-
-    def _compute_drawdown_metrics(self, portfolio_values: np.ndarray) -> DrawdownMetrics:
-        """Compute drawdown metrics."""
-        if len(portfolio_values) == 0:
-            return DrawdownMetrics(
-                max_drawdown=0.0,
-                max_drawdown_pct=0.0,
-                avg_drawdown=0.0,
-                avg_drawdown_pct=0.0,
-                max_drawdown_duration=0,
-            )
-
-        # Compute drawdowns
-        running_max = np.maximum.accumulate(portfolio_values)
-        drawdowns = (portfolio_values - running_max) / running_max
-
-        max_drawdown = abs(np.min(drawdowns))
-        avg_drawdown = abs(np.mean(drawdowns[drawdowns < 0])) if np.any(drawdowns < 0) else 0.0
-
-        # Compute max drawdown duration (number of periods underwater)
-        underwater = drawdowns < 0
-        if not np.any(underwater):
-            max_duration = 0
-        else:
-            # Find contiguous underwater periods
-            underwater_changes = np.diff(np.concatenate([[0], underwater.astype(int), [0]]))
-            starts = np.where(underwater_changes == 1)[0]
-            ends = np.where(underwater_changes == -1)[0]
-            durations = ends - starts
-            max_duration = np.max(durations) if len(durations) > 0 else 0
-
-        return DrawdownMetrics(
-            max_drawdown=max_drawdown,
-            max_drawdown_pct=max_drawdown * 100,
-            avg_drawdown=avg_drawdown,
-            avg_drawdown_pct=avg_drawdown * 100,
-            max_drawdown_duration=int(max_duration),
-        )
+    # NOTE: _compute_returns_metrics, _compute_risk_metrics, and _compute_drawdown_metrics
+    # have been removed. They now live in tools.metrics.common.CommonMetrics to eliminate
+    # code duplication between live trading and backtesting metrics.
 
     def _compute_transaction_metrics(
         self,
@@ -411,7 +261,7 @@ class PerformanceMetrics:
         cost_drag_bps = cost_drag * 10000
 
         # Annualized cost drag
-        annualization = self.annualization_factors.get(frequency, 365)
+        annualization = AnnualizationFactors.get(self.asset_class, frequency)
         n_periods = len(returns)
         annualized_cost_drag = (1 + cost_drag) ** (annualization / n_periods) - 1 if n_periods > 0 else 0.0
 
@@ -489,7 +339,7 @@ class PerformanceMetrics:
         gross_total_return = np.prod(1 + gross_returns) - 1
 
         # Annualized returns
-        annualization = self.annualization_factors.get(frequency, 365)
+        annualization = AnnualizationFactors.get(self.asset_class, frequency)
         n_periods = len(returns)
         net_annualized_return = (1 + net_total_return) ** (annualization / n_periods) - 1
         gross_annualized_return = (1 + gross_total_return) ** (annualization / n_periods) - 1
@@ -675,6 +525,4 @@ class PerformanceMetrics:
         Returns:
             Array of drawdown values (negative or zero)
         """
-        running_max = np.maximum.accumulate(portfolio_values)
-        drawdowns = (portfolio_values - running_max) / running_max
-        return drawdowns
+        return CommonMetrics.compute_drawdown_series(portfolio_values)

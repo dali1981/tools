@@ -76,7 +76,11 @@ from tools.backtests.engine import Backtest, PortfolioBacktest
 from tools.backtests.executor import SimulatedExecutor
 from tools.backtests.recorder import BacktestRecorder
 from tools.backtests.metrics import PerformanceMetrics
-from tools.backtests.utils import validate_symbols, BacktestDateCalculator
+from tools.backtests.utils import (
+    validate_symbols,
+    BacktestDateCalculator,
+    convert_datetimes_to_polars_series,
+)
 from tools.backtests.validation import BacktestValidator, BacktestValidationError
 from tools.backtests.data import BacktestDataProvider
 from tools.backtests.scheduler import RebalanceScheduler
@@ -110,6 +114,7 @@ __all__ = [
     # Utilities
     "validate_symbols",
     "BacktestDateCalculator",
+    "convert_datetimes_to_polars_series",
     "BacktestValidationError",
     # Performance analysis
     "PerformanceMetrics",

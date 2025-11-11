@@ -43,13 +43,12 @@ class Portfolio(ABC):
         pass
 
     @abstractmethod
-    def update_position(self, symbol: str, quantity: float, entry_price: float):
+    def update_position(self, symbol: str, quantity: float):
         """
         Update position directly (called by executor).
 
         Args:
             symbol: Trading symbol
             quantity: New position quantity (0 to close)
-            entry_price: Entry price for this position
         """
         pass

@@ -3,10 +3,21 @@ Pydantic models for backtesting results and performance metrics.
 
 All models are immutable (frozen) and fully type-safe, replacing dict-based outputs
 with structured data models that provide IDE autocomplete and validation.
+
+NOTE: ReturnMetrics, RiskMetrics, and DrawdownMetrics have been moved to
+tools.core.models since they are now shared between live and backtest contexts.
+They are re-exported here for backward compatibility.
 """
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 import polars as pl
+
+# Import shared metrics models from tools.core (moved Nov 2025 for unified metrics)
+from tools.core.models import (
+    ReturnMetrics,
+    RiskMetrics,
+    DrawdownMetrics,
+)
 
 
 # ============================================================================
@@ -66,7 +77,7 @@ class BacktestResult(BaseModel):
     """
     Complete backtest result including time series and summary statistics.
 
-    The time_series DataFrame contains period-by-period results with columns:
+    The data DataFrame contains period-by-period results with columns:
     - timestamp: Time index
     - portfolio_value: Portfolio value over time
     - period_return: Returns per period (net of costs)
@@ -77,10 +88,10 @@ class BacktestResult(BaseModel):
     - is_rebalance: Boolean flag for rebalance periods
     """
 
-    time_series: pl.DataFrame = Field(
+    data: pl.DataFrame = Field(
         description="Period-by-period backtest results (Polars DataFrame)"
     )
-    summary: BacktestSummary = Field(description="Summary statistics")
+    summary: 'BacktestPerformanceMetrics' = Field(description="Comprehensive performance metrics")
 
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
@@ -89,58 +100,8 @@ class BacktestResult(BaseModel):
 # Performance Metrics (Comprehensive Analysis)
 # ============================================================================
 
-
-class ReturnMetrics(BaseModel):
-    """Basic return statistics."""
-
-    model_config = ConfigDict(frozen=True)
-
-    mean_return: float = Field(description="Mean period return")
-    median_return: float = Field(description="Median period return")
-    std_return: float = Field(description="Standard deviation of returns")
-    total_return: float = Field(description="Total return (decimal)")
-    total_return_pct: float = Field(description="Total return (percentage)")
-    annualized_return: float = Field(
-        description="Annualized return using geometric mean (decimal)"
-    )
-    annualized_return_pct: float = Field(
-        description="Annualized return using geometric mean (percentage)"
-    )
-
-
-class RiskMetrics(BaseModel):
-    """Volatility and risk-adjusted performance ratios."""
-
-    model_config = ConfigDict(frozen=True)
-
-    volatility: float = Field(description="Period volatility (std dev)")
-    annualized_volatility: float = Field(description="Annualized volatility (decimal)")
-    annualized_volatility_pct: float = Field(
-        description="Annualized volatility (percentage)"
-    )
-    sharpe_ratio: float = Field(
-        description="Sharpe ratio (excess return / volatility)"
-    )
-    sortino_ratio: float = Field(
-        description="Sortino ratio (excess return / downside deviation)"
-    )
-    calmar_ratio: float = Field(
-        description="Calmar ratio (annualized return / max drawdown)"
-    )
-
-
-class DrawdownMetrics(BaseModel):
-    """Drawdown analysis and underwater periods."""
-
-    model_config = ConfigDict(frozen=True)
-
-    max_drawdown: float = Field(description="Maximum drawdown (decimal)")
-    max_drawdown_pct: float = Field(description="Maximum drawdown (percentage)")
-    avg_drawdown: float = Field(description="Average drawdown (decimal)")
-    avg_drawdown_pct: float = Field(description="Average drawdown (percentage)")
-    max_drawdown_duration: int = Field(
-        description="Maximum drawdown duration (number of periods)"
-    )
+# NOTE: ReturnMetrics, RiskMetrics, and DrawdownMetrics have been moved to
+# tools.core.models and are imported above for backward compatibility.
 
 
 class TransactionCostMetrics(BaseModel):

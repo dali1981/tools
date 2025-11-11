@@ -10,6 +10,14 @@ from .models import (
     PortfolioWeights,
     RiskConstraints,
     IterationMetrics,
+    Positions,
+    PositionStats,
+    PortfolioStats,
+    ReturnMetrics,
+    RiskMetrics,
+    DrawdownMetrics,
+    LiveTransactionMetrics,
+    LivePerformanceMetrics,
 )
 
 # Re-export from orders for backward compatibility
@@ -33,6 +41,16 @@ __all__ = [
     "PortfolioWeights",
     "RiskConstraints",
     "IterationMetrics",
+    # Portfolio state and stats models
+    "Positions",
+    "PositionStats",
+    "PortfolioStats",
+    # Shared metrics models (used by both live and backtest)
+    "ReturnMetrics",
+    "RiskMetrics",
+    "DrawdownMetrics",
+    "LiveTransactionMetrics",
+    "LivePerformanceMetrics",
     # Order types (re-exported from tools.orders)
     "Order",
     "MarketOrder",

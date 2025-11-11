@@ -1,17 +1,57 @@
 """
 Utility functions for backtesting.
 
-Helpers for data validation, symbol filtering, and pre-backtest checks.
+Helpers for data validation, symbol filtering, pre-backtest checks, and datetime conversion.
 """
 
 import logging
-from typing import List, Tuple
+from typing import List, Tuple, Union, Set
 from datetime import datetime, timedelta
 import polars as pl
 
 from tools.market_data import MarketDataProvider
 
 logger = logging.getLogger(__name__)
+
+
+def convert_datetimes_to_polars_series(
+    timestamps: Union[List[datetime], Set[datetime]],
+) -> List[datetime]:
+    """
+    Convert Python datetime set/list to sorted list for Polars operations.
+
+    This utility normalizes datetime collections (especially sets) to sorted lists
+    for consistent comparison with Polars DataFrames using `is_in()`.
+
+    When comparing with Polars columns, cast the column to match Python datetime
+    precision (microseconds): `pl.col("timestamp").cast(pl.Datetime("us")).is_in(list)`
+
+    Args:
+        timestamps: List or set of Python datetime objects
+
+    Returns:
+        Sorted list of datetime objects (for use with pl.col().is_in())
+
+    Example:
+        >>> from datetime import datetime
+        >>> timestamps = {datetime(2025, 1, 2), datetime(2025, 1, 1)}  # Set (unordered)
+        >>> ts_list = convert_datetimes_to_polars_series(timestamps)
+        >>> # Returns: [datetime(2025, 1, 1), datetime(2025, 1, 2)] (sorted)
+        >>>
+        >>> # For DataFrame comparison with different precision:
+        >>> df.filter(pl.col("timestamp").cast(pl.Datetime("us")).is_in(ts_list))
+
+    Note:
+        DataFrames from Delta Lake/Parquet typically have millisecond precision,
+        while Python datetime has microsecond precision. Cast the DataFrame column
+        to "us" precision for comparison to avoid precision mismatch errors.
+    """
+    # Convert set to sorted list
+    if isinstance(timestamps, set):
+        return sorted(list(timestamps))
+
+    # Already a list, return sorted
+    return sorted(timestamps)
 
 
 def validate_symbols(

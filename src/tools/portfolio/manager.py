@@ -8,6 +8,7 @@ import logging
 from typing import Dict, List
 
 from tools.portfolio.base import Portfolio
+from tools.core.models import Positions
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +25,8 @@ class PortfolioManager(Portfolio):
     Example:
         >>> portfolio = PortfolioManager(initial_cash=10000, symbols=["BTCUSDT", "ETHUSDT"])
         >>>
-        >>> # Update position
-        >>> portfolio.update_position("BTCUSDT", 0.1, 67000)
+        >>> # Update position (quantity only - no entry price tracking)
+        >>> portfolio.update_position("BTCUSDT", 0.1)
         >>> portfolio.cash -= (0.1 * 67000 + commission)
         >>>
         >>> # Get value
@@ -45,11 +46,8 @@ class PortfolioManager(Portfolio):
         self.cash = initial_cash
         self.symbols = symbols
 
-        # Positions: symbol → quantity
-        self.positions: Dict[str, float] = {symbol: 0.0 for symbol in symbols}
-
-        # Entry prices: symbol → entry price
-        self.entry_prices: Dict[str, float] = {symbol: 0.0 for symbol in symbols}
+        # Positions: structured collection (symbol → quantity)
+        self.positions = Positions(symbols)
 
         logger.info(
             f"Initialized PortfolioManager (cash=${initial_cash:,.2f}, {len(symbols)} symbols)"
@@ -79,47 +77,31 @@ class PortfolioManager(Portfolio):
             Total position value
         """
         return sum(
-            self.positions[symbol] * prices.get(symbol, 0.0)
-            for symbol in self.positions
-            if self.positions[symbol] > 0
+            qty * prices.get(symbol, 0.0)
+            for symbol, qty in self.positions.items()
+            if qty > 0
         )
 
-    def update_position(self, symbol: str, quantity: float, entry_price: float):
+    def update_position(self, symbol: str, quantity: float):
         """
         Update position directly (called by executor).
 
         Args:
             symbol: Trading symbol
             quantity: New position quantity (0 to close)
-            entry_price: Entry price for this position
         """
-        if symbol not in self.positions:
-            logger.warning(f"Unknown symbol: {symbol}")
-            return
-
-        self.positions[symbol] = quantity
-
-        if quantity > 0:
-            self.entry_prices[symbol] = entry_price
-        else:
-            self.entry_prices[symbol] = 0.0
-
-        logger.debug(f"Updated position: {symbol} = {quantity:.8f} @ ${entry_price:.2f}")
+        try:
+            self.positions.update(symbol, quantity)
+            logger.debug(f"Updated position: {symbol} = {quantity:.8f}")
+        except ValueError as e:
+            logger.warning(f"Failed to update position: {e}")
 
     def get_position(self, symbol: str) -> float:
         """Get current position quantity for a symbol."""
-        return self.positions.get(symbol, 0.0)
-
-    def get_entry_price(self, symbol: str) -> float:
-        """Get entry price for a symbol."""
-        return self.entry_prices.get(symbol, 0.0)
+        return self.positions.get(symbol)
 
     def reset(self):
         """Reset portfolio to initial state (for testing)."""
         self.cash = self.initial_cash
-
-        for symbol in self.positions:
-            self.positions[symbol] = 0.0
-            self.entry_prices[symbol] = 0.0
-
+        self.positions.reset()
         logger.info("Reset portfolio to initial state")

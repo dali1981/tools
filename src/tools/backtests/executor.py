@@ -10,7 +10,6 @@ from datetime import datetime
 
 from tools.portfolio import PortfolioManager
 from tools.portfolio.recorder import TradeRecorder
-from tools.trading_cost import TransactionCostModel, MarketState
 from tools.core.models import OrderSide, Order
 
 logger = logging.getLogger(__name__)
@@ -25,17 +24,17 @@ class SimulatedExecutor:
 
     def __init__(
         self,
-        cost_model: TransactionCostModel,
+        cost_bps: float = 10.0,
         trade_recorder: Optional[TradeRecorder] = None,
     ):
         """
         Initialize simulated executor.
 
         Args:
-            cost_model: Transaction cost model
+            cost_bps: Constant transaction cost in basis points (default: 10 bps)
             trade_recorder: Optional trade recorder for persistence
         """
-        self.cost_model = cost_model
+        self.cost_bps = cost_bps
         self.trade_recorder = trade_recorder
 
     def execute(
@@ -61,16 +60,9 @@ class SimulatedExecutor:
         total_volume = 0.0
         portfolio_value = portfolio.value(prices)
 
-        # Build market state for cost estimation
-        market_state = MarketState(
-            prices=prices,
-            volumes={symbol: 1_000_000.0 for symbol in prices.keys()},  # Placeholder
-            timestamp=timestamp,
-        )
-
         # Execute each order
         for order in orders:
-            cost = self._execute_order(order, portfolio, prices, market_state, timestamp)
+            cost = self._execute_order(order, portfolio, prices, timestamp)
             total_costs += cost
             total_volume += abs(order.quantity * prices.get(order.symbol, 0.0))
 
@@ -88,7 +80,6 @@ class SimulatedExecutor:
         order: Order,
         portfolio: PortfolioManager,
         prices: Dict[str, float],
-        market_state: MarketState,
         timestamp: datetime,
     ) -> float:
         """
@@ -98,7 +89,6 @@ class SimulatedExecutor:
             order: Order to execute
             portfolio: Portfolio to update
             prices: Current market prices
-            market_state: Market state for cost estimation
             timestamp: Execution timestamp
 
         Returns:
@@ -111,32 +101,25 @@ class SimulatedExecutor:
             logger.warning(f"Invalid price for {symbol}: {price}")
             return 0.0
 
-        # Estimate transaction cost
-        cost_breakdown = self.cost_model.estimate_cost([order], market_state)
-        cost_bps = cost_breakdown.total_cost_bps
-        cost_usd = (cost_bps / 10000.0) * order.quantity * price
+        # Calculate transaction cost (constant bps)
+        cost_usd = (self.cost_bps / 10000.0) * order.quantity * price
 
-        # Calculate PnL for SELL orders
+        # Note: PnL is not tracked per-trade in rebalanced portfolios
+        # Portfolio-level PnL is calculated from total value changes
         pnl = None
-        if order.side == OrderSide.SELL:
-            entry_price = portfolio.get_entry_price(symbol)
-            old_quantity = portfolio.get_position(symbol)
-            if old_quantity > 0:
-                # Realized PnL = (sell_price - entry_price) * quantity - costs
-                pnl = (price - entry_price) * order.quantity - cost_usd
 
         # Update portfolio state
         if order.side == OrderSide.BUY:
             # Deduct cash (price + commission)
             portfolio.cash -= (order.quantity * price + cost_usd)
             # Update position
-            portfolio.update_position(symbol, order.quantity, price)
+            portfolio.update_position(symbol, order.quantity)
             action = "BUY"
         else:  # SELL
             # Add cash (price - commission)
             portfolio.cash += (order.quantity * price - cost_usd)
             # Clear position
-            portfolio.update_position(symbol, 0, 0)
+            portfolio.update_position(symbol, 0)
             action = "SELL"
 
         # Record trade (optional)

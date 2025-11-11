@@ -18,7 +18,10 @@ class PnLCalculator:
     @staticmethod
     def unrealized_pnl(portfolio: PortfolioManager, prices: Dict[str, float]) -> float:
         """
-        Calculate unrealized PnL from open positions.
+        Calculate unrealized PnL from portfolio value.
+
+        For rebalanced portfolios, unrealized PnL is:
+        current_value - initial_capital
 
         Args:
             portfolio: Portfolio with current positions
@@ -27,16 +30,8 @@ class PnLCalculator:
         Returns:
             Unrealized PnL
         """
-        pnl = 0.0
-
-        for symbol in portfolio.positions:
-            quantity = portfolio.positions[symbol]
-            if quantity > 0:
-                entry_price = portfolio.entry_prices[symbol]
-                current_price = prices.get(symbol, 0.0)
-                pnl += (current_price - entry_price) * quantity
-
-        return pnl
+        current_value = portfolio.value(prices)
+        return current_value - portfolio.initial_cash
 
     @staticmethod
     def total_pnl(

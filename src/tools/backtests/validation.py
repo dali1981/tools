@@ -10,6 +10,8 @@ from datetime import datetime, timedelta
 from typing import List, Set
 import polars as pl
 
+from tools.backtests.utils import convert_datetimes_to_polars_series
+
 logger = logging.getLogger(__name__)
 
 
@@ -220,14 +222,14 @@ def validate_price_data(
     Raises:
         BacktestValidationError: If price data validation fails
     """
-    # Convert rebalance timestamps to match DataFrame precision
-    # Polars timestamps might be in milliseconds while Python datetime has microseconds
-    rebalance_list = [ts.replace(microsecond=0) if ts.microsecond != 0 else ts
-                     for ts in rebalance_timestamps]
+    # Convert set to sorted list for consistent comparison
+    rebalance_list = convert_datetimes_to_polars_series(rebalance_timestamps)
 
     # Filter to rebalance timestamps only
+    # Cast timestamp column to microsecond precision to match Python datetime objects
+    # (DataFrames from Delta Lake/Parquet have ms precision, Python datetime has us)
     rebalance_df = prices_df.filter(
-        pl.col("timestamp").is_in(rebalance_list)
+        pl.col("timestamp").cast(pl.Datetime("us")).is_in(rebalance_list)
     )
 
     if rebalance_df.is_empty():
