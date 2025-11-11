@@ -168,6 +168,10 @@ class PositionSizer:
         3. Scale to max_leverage (group_by timestamp, normalize)
         4. Filter positions below min_value (WHERE clause)
         """
+        # Handle empty weights (early return)
+        if weights_df.is_empty():
+            return weights_df.select(["timestamp", "symbol", "weight"])
+
         # Join weights with prices
         constrained_df = weights_df.join(
             prices_df.select(["timestamp", "symbol", "close"]),
@@ -193,7 +197,7 @@ class PositionSizer:
         ])
 
         # Step 3: Scale to max_leverage (vectorized group_by + normalize)
-        # Calculate gross leverage per timestamp
+        # Calculate gross leverage per timestamp AFTER capping
         constrained_df = constrained_df.with_columns([
             pl.col("weight")
               .abs()
@@ -202,7 +206,9 @@ class PositionSizer:
               .alias("gross_leverage")
         ])
 
-        # Scale weights to max_leverage
+        # Scale weights to max_leverage (always scale to ensure full capital deployment)
+        # If gross_leverage > max_leverage: scale down
+        # If gross_leverage < max_leverage: scale up (e.g., after filtering shorts)
         constrained_df = constrained_df.with_columns([
             pl.when(pl.col("gross_leverage") > 0)
               .then(

@@ -299,8 +299,8 @@ class SingleIndicatorProvider(IndicatorProvider):
 
             # Build result DataFrame with timestamp index
             result_df = pl.DataFrame({
-                "timestamp": symbol_df["timestamp"],
-                "symbol": pl.lit(symbol),
+                "timestamp": symbol_df["timestamp"].to_list(),
+                "symbol": [symbol] * len(symbol_df),
                 "indicator_value": computed[self.indicator.output_field].tolist(),
             })
 
