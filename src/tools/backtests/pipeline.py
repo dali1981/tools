@@ -3,11 +3,15 @@ Trading pipeline executor for backtests.
 
 Executes the Strategy → Factors → Risk → Orders pipeline at a single timestamp.
 
+Supports two pipeline types:
+1. Equity: Strategy → Factors → Risk → Orders
+2. Options: Strategy → Signals (spreads)
+
 Single Responsibility: Execute trading pipeline for one rebalancing event.
 """
 
 import logging
-from typing import List, Dict
+from typing import List, Dict, Union, Optional, Any
 from datetime import datetime
 
 from tools.strategies.base import Strategy
@@ -86,29 +90,83 @@ class BacktestPipeline:
         data_provider: MarketDataProvider,
         interval: str,
         lookback_bars: int,
-    ) -> List[Order]:
+        # Options-specific parameters (optional)
+        option_prices: Optional[Dict[str, float]] = None,
+        option_greeks: Optional[Dict[str, "Greeks"]] = None,
+        option_chain_provider: Optional[Any] = None,
+    ) -> Union[List[Order], List["Signal"]]:
         """
         Execute trading pipeline at a single timestamp.
 
-        Pipeline:
+        Supports two pipeline types:
+
+        Equity Pipeline:
             1. Strategy.generate_signals() → StrategyResult
             2. PortfolioConstructor.construct_portfolio() → PortfolioWeights
             3. PositionSizer.apply_constraints() → PortfolioWeights (constrained)
             4. OrderGenerator.generate_orders() → List[Order]
 
+        Options Pipeline:
+            1. OptionsStrategy.generate_signals() → List[Signal]
+            2. Return signals directly (no weight construction)
+
         Args:
             timestamp: Current timestamp
             portfolio: Portfolio state
-            prices: Current market prices
+            prices: Current market prices (equity)
             data_provider: Market data provider for strategy
             interval: Data interval
             lookback_bars: Lookback bars for strategy
+            option_prices: Current option prices (for options strategies)
+            option_greeks: Current Greeks (for options strategies)
+            option_chain_provider: Option chain provider (for options strategies)
 
         Returns:
-            List of orders to execute (empty if strategy fails or no signals)
+            List[Order] for equity strategies, List[Signal] for options strategies
         """
         logger.debug(f"Executing pipeline at {timestamp}")
 
+        # Check if this is an options strategy
+        is_options_strategy = hasattr(self.strategy, 'is_options_strategy') and \
+                             self.strategy.is_options_strategy
+
+        if is_options_strategy:
+            # Options pipeline path
+            return self._execute_options_pipeline(
+                timestamp=timestamp,
+                portfolio=portfolio,
+                data_provider=data_provider,
+                option_chain_provider=option_chain_provider,
+                option_prices=option_prices or {},
+                option_greeks=option_greeks or {},
+                lookback_bars=lookback_bars,
+            )
+        else:
+            # Equity pipeline path (existing logic)
+            return self._execute_equity_pipeline(
+                timestamp=timestamp,
+                portfolio=portfolio,
+                prices=prices,
+                data_provider=data_provider,
+                interval=interval,
+                lookback_bars=lookback_bars,
+            )
+
+    def _execute_equity_pipeline(
+        self,
+        timestamp: datetime,
+        portfolio: PortfolioManager,
+        prices: Dict[str, float],
+        data_provider: MarketDataProvider,
+        interval: str,
+        lookback_bars: int,
+    ) -> List[Order]:
+        """
+        Execute equity factor strategy pipeline.
+
+        Pipeline:
+            Strategy → Signals → Weights → Risk → Orders
+        """
         # 1. Generate signals using Strategy
         try:
             strategy_result = self.strategy.generate_signals(
@@ -148,3 +206,45 @@ class BacktestPipeline:
             )
 
         return orders
+
+    def _execute_options_pipeline(
+        self,
+        timestamp: datetime,
+        portfolio: PortfolioManager,
+        data_provider: MarketDataProvider,
+        option_chain_provider: Optional[Any],
+        option_prices: Dict[str, float],
+        option_greeks: Dict[str, "Greeks"],
+        lookback_bars: int,
+    ) -> List["Signal"]:
+        """
+        Execute options strategy pipeline.
+
+        Pipeline:
+            OptionsStrategy → Signals (multi-leg spreads)
+
+        Returns signals directly - no weight construction needed.
+        """
+        # Calculate portfolio Greeks for risk management
+        portfolio_greeks_val = portfolio.portfolio_greeks(option_greeks)
+
+        # Generate signals using OptionsStrategy
+        try:
+            signals = self.strategy.generate_signals(
+                data_provider=data_provider,
+                option_chain_provider=option_chain_provider,
+                current_greeks=option_greeks,
+                portfolio_greeks=portfolio_greeks_val,
+                timestamp=timestamp,
+                lookback_bars=lookback_bars,
+            )
+        except Exception as e:
+            logger.warning(f"Options strategy failed at {timestamp}: {e}")
+            return []
+
+        if signals:
+            logger.debug(
+                f"  Generated {len(signals)} option signals at {timestamp}"
+            )
+
+        return signals

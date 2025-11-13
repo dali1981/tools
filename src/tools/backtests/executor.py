@@ -2,11 +2,17 @@
 Simulated executor for backtests.
 
 Executes orders in simulation, updates portfolio state, and optionally records trades.
+
+Supports both:
+- Equity orders (single instrument)
+- Options spreads (multi-leg positions)
 """
 
 import logging
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Union
 from datetime import datetime
+from decimal import Decimal
+import uuid
 
 from tools.portfolio import PortfolioManager
 from tools.portfolio.recorder import TradeRecorder
@@ -141,3 +147,236 @@ class SimulatedExecutor:
         )
 
         return cost_usd
+
+    # ========================================================================
+    # Options Spread Execution
+    # ========================================================================
+
+    def execute_spread_order(
+        self,
+        signal: "Signal",
+        portfolio: PortfolioManager,
+        option_prices: Dict[str, float],
+        option_greeks: Dict[str, "Greeks"],
+        timestamp: datetime,
+        commission_per_contract: float = 0.65,
+    ) -> Optional["Position"]:
+        """
+        Execute multi-leg options spread atomically (all-or-nothing).
+
+        Args:
+            signal: Signal containing spread legs to execute
+            portfolio: Portfolio to update
+            option_prices: Current option prices
+            option_greeks: Current Greeks for each option
+            timestamp: Execution timestamp
+            commission_per_contract: Commission per contract (default $0.65)
+
+        Returns:
+            Position if executed successfully, None if failed
+
+        Example:
+            >>> signal = Signal(...)  # Calendar spread
+            >>> position = executor.execute_spread_order(
+            ...     signal, portfolio, option_prices, option_greeks, timestamp
+            ... )
+            >>> if position:
+            ...     print(f"Entered position: {position.position_id}")
+        """
+        try:
+            from tools.options.models import Position, Leg
+        except ImportError:
+            logger.error("tools.options not available, cannot execute spread")
+            return None
+
+        # 1. Check all legs can be filled
+        total_debit = Decimal("0.0")
+        filled_legs = []
+
+        for leg_template in signal.legs:
+            price = option_prices.get(leg_template.instrument)
+            if price is None:
+                logger.warning(
+                    f"Cannot execute spread: no price for {leg_template.instrument}"
+                )
+                return None  # Cannot fill
+
+            # Create filled leg with actual prices
+            filled_leg = Leg(
+                instrument=leg_template.instrument,
+                side=leg_template.side,
+                quantity=leg_template.quantity,
+                entry_price=Decimal(str(price)),
+                entry_timestamp=timestamp,
+                commission=Decimal(str(commission_per_contract)) * leg_template.quantity,
+            )
+
+            filled_legs.append(filled_leg)
+
+            # Calculate net debit/credit
+            leg_cost = filled_leg.entry_price * filled_leg.quantity
+            commission = filled_leg.commission
+
+            if filled_leg.side == "BUY":
+                total_debit += leg_cost + commission
+            else:  # SELL
+                total_debit -= leg_cost - commission  # Receive credit, pay commission
+
+        # 2. Check sufficient capital (if net debit)
+        if total_debit > 0 and Decimal(str(portfolio.cash)) < total_debit:
+            logger.warning(
+                f"Insufficient capital for spread: "
+                f"need ${float(total_debit):.2f}, have ${portfolio.cash:.2f}"
+            )
+            return None  # Insufficient capital
+
+        # 3. Calculate entry Greeks
+        entry_greeks = self._calculate_position_greeks(filled_legs, option_greeks)
+
+        # 4. Find earliest expiration
+        expiration = self._get_earliest_expiration(filled_legs)
+
+        # 5. Create position
+        position = Position(
+            position_id=f"pos_{uuid.uuid4().hex[:8]}",
+            legs=filled_legs,
+            entry_greeks=entry_greeks,
+            expiration=expiration,
+            position_type=signal.spread_type,
+            entry_cost=total_debit,
+            metadata=signal.metadata.copy() if signal.metadata else {},
+        )
+
+        # 6. Update portfolio
+        portfolio.cash -= float(total_debit)
+        portfolio.update_option_position(position)
+
+        logger.info(
+            f"Executed spread: {position.position_id} "
+            f"({position.position_type.value}, {len(filled_legs)} legs, "
+            f"cost=${float(total_debit):.2f})"
+        )
+
+        return position
+
+    def close_spread_position(
+        self,
+        position_id: str,
+        portfolio: PortfolioManager,
+        option_prices: Dict[str, float],
+        timestamp: datetime,
+        commission_per_contract: float = 0.65,
+    ) -> Optional[float]:
+        """
+        Close an existing options spread position.
+
+        Args:
+            position_id: ID of position to close
+            portfolio: Portfolio containing the position
+            option_prices: Current option prices
+            timestamp: Close timestamp
+            commission_per_contract: Commission per contract
+
+        Returns:
+            Realized P&L or None if position not found
+        """
+        position = portfolio.get_option_position(position_id)
+        if not position:
+            logger.warning(f"Position not found: {position_id}")
+            return None
+
+        # Calculate closing value (opposite of entry)
+        total_credit = Decimal("0.0")
+
+        for leg in position.legs:
+            price = option_prices.get(leg.instrument)
+            if price is None:
+                logger.warning(
+                    f"Cannot close position: no price for {leg.instrument}"
+                )
+                return None
+
+            leg_value = Decimal(str(price)) * leg.quantity
+            commission = Decimal(str(commission_per_contract)) * leg.quantity
+
+            # Opposite of entry: BUY becomes SELL, SELL becomes BUY
+            if leg.side == "BUY":
+                # Sell to close
+                total_credit += leg_value - commission
+            else:  # SELL
+                # Buy to close
+                total_credit -= leg_value + commission
+
+        # Calculate realized P&L
+        realized_pnl = float(total_credit + position.entry_cost)
+
+        # Update portfolio
+        portfolio.cash += float(total_credit)
+        portfolio.close_option_position(position_id)
+
+        logger.info(
+            f"Closed spread: {position_id} "
+            f"(P&L=${realized_pnl:.2f}, proceeds=${float(total_credit):.2f})"
+        )
+
+        return realized_pnl
+
+    def _calculate_position_greeks(
+        self,
+        legs: List["Leg"],
+        option_greeks: Dict[str, "Greeks"],
+    ) -> "Greeks":
+        """
+        Calculate net Greeks for a position from its legs.
+
+        Args:
+            legs: Position legs
+            option_greeks: Greeks for each option instrument
+
+        Returns:
+            Aggregated position Greeks
+        """
+        try:
+            from tools.options.models import Greeks
+        except ImportError:
+            return None
+
+        total_greeks = Greeks.zero()
+
+        for leg in legs:
+            if leg.instrument not in option_greeks:
+                continue
+
+            leg_greeks = option_greeks[leg.instrument]
+            multiplier = float(leg.quantity) * (1.0 if leg.side == "BUY" else -1.0)
+
+            scaled_greeks = leg_greeks * multiplier
+            total_greeks = total_greeks + scaled_greeks
+
+        return total_greeks
+
+    def _get_earliest_expiration(self, legs: List["Leg"]) -> datetime:
+        """
+        Get earliest expiration from position legs.
+
+        Args:
+            legs: Position legs
+
+        Returns:
+            Earliest expiration datetime
+        """
+        # Parse expiration from instrument name: "AAPL-250117-150-C"
+        # Format: SYMBOL-YYMMDD-STRIKE-RIGHT
+
+        expirations = []
+        for leg in legs:
+            parts = leg.instrument.split('-')
+            if len(parts) >= 2:
+                exp_str = parts[1]  # YYMMDD
+                try:
+                    expiry = datetime.strptime(exp_str, "%y%m%d")
+                    expirations.append(expiry)
+                except ValueError:
+                    logger.warning(f"Cannot parse expiration from {leg.instrument}")
+
+        return min(expirations) if expirations else datetime.now()
