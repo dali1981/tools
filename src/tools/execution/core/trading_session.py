@@ -7,7 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Dict, Optional
 from datetime import datetime
 
-from tools.core.models import IterationMetrics, RiskConstraints
+from tools.core.models import IterationMetrics, RiskConstraints, OrderSide
 from tools.strategies import FactorStrategy
 from tools.factors.portfolio import PortfolioConstructor
 from tools.risk import PositionSizer
@@ -127,7 +127,7 @@ class TradingSession:
         if iteration == 1 and not self._balance_validated:
             if exchange is not None and hasattr(executor, 'validate_startup_balance'):
                 logger.info("Validating startup balance...")
-                account = executor.validate_startup_balance(portfolio.initial_balance)
+                account = executor.validate_startup_balance(portfolio.initial_cash)
                 logger.info(
                     f"Balance validated: {account.get_balance('USDT'):.2f} USDT available"
                 )
@@ -143,7 +143,6 @@ class TradingSession:
 
         # Step 1: Get current prices from price service
         prices = self.price_service.get_current_prices(portfolio.symbols)
-        portfolio.update_prices(prices)
 
         # Step 2: Generate strategy signals (factors) using historical data
         strategy_result = self.strategy.generate_signals(
@@ -162,7 +161,7 @@ class TradingSession:
         )
 
         # Step 4: Apply risk constraints
-        total_capital = portfolio.get_total_value()
+        total_capital = portfolio.value(prices)
         constrained_weights = self.position_sizer.apply_constraints(
             weights, prices, total_capital
         )
@@ -213,24 +212,21 @@ class TradingSession:
                     orders_failed += 1
                     continue
 
-                # Track portfolio state before trade
-                pnl_before = portfolio.realized_pnl
-
-                # Record trade (ExecutionResult has all fields)
-                portfolio.record_trade(
-                    symbol=result.symbol,
-                    action=result.side.value,  # Extract enum value
-                    quantity=result.filled_quantity,
-                    price=result.average_price,
-                    commission=result.commission,
-                )
-
-                # Calculate PnL delta
-                pnl_after = portfolio.realized_pnl
-                trade_pnl = pnl_after - pnl_before
+                # Update portfolio position and cash manually
+                if result.side == OrderSide.BUY:
+                    # Buying: increase position, decrease cash
+                    current_position = portfolio.get_position(result.symbol) or 0
+                    portfolio.update_position(result.symbol, current_position + result.filled_quantity)
+                    portfolio.cash -= (result.filled_quantity * result.average_price + result.commission)
+                else:
+                    # Selling: decrease position, increase cash
+                    current_position = portfolio.get_position(result.symbol) or 0
+                    portfolio.update_position(result.symbol, current_position - result.filled_quantity)
+                    portfolio.cash += (result.filled_quantity * result.average_price - result.commission)
 
                 # Update safety guard
-                portfolio_value_after = portfolio.get_total_value()
+                portfolio_value_after = portfolio.value(prices)
+                trade_pnl = 0  # Simple tracking - just record the trade
                 guard.record_trade(
                     symbol=order.symbol,
                     pnl=trade_pnl,
@@ -240,7 +236,7 @@ class TradingSession:
                 orders_executed += 1
                 logger.info(
                     f"Executed: {result.side.value} {result.filled_quantity} {result.symbol} "
-                    f"@ ${result.average_price:.2f}, PnL: ${trade_pnl:.2f}, "
+                    f"@ ${result.average_price:.2f}, "
                     f"Commission: ${result.commission:.2f} {result.commission_asset}"
                 )
 
@@ -249,7 +245,46 @@ class TradingSession:
                 orders_failed += 1
 
         # Step 7: Build iteration metrics
-        portfolio_stats = portfolio.get_stats()
+        # Manually create portfolio stats since PortfolioManager is simple
+        from tools.core.models import PortfolioStats, PositionStats
+
+        position_value = portfolio.position_value(prices)
+        total_value = portfolio.value(prices)
+        total_pnl = total_value - portfolio.initial_cash
+        returns = (total_value / portfolio.initial_cash - 1) if portfolio.initial_cash > 0 else 0.0
+
+        # Create PositionStats for each symbol
+        positions = {}
+        for symbol in portfolio.symbols:
+            quantity = portfolio.get_position(symbol) or 0.0
+            current_price = prices.get(symbol, 0.0)
+
+            positions[symbol] = PositionStats(
+                quantity=quantity,
+                entry_price=current_price,  # Not tracked, use current
+                current_price=current_price,
+                value=quantity * current_price,
+                unrealized_pnl=0.0,  # Not tracked
+                unrealized_pnl_pct=0.0,  # Not tracked
+            )
+
+        active_positions = sum(1 for pos in positions.values() if pos.quantity > 0)
+
+        portfolio_stats = PortfolioStats(
+            initial_balance=portfolio.initial_cash,
+            cash_balance=portfolio.cash,
+            position_value=position_value,
+            total_value=total_value,
+            realized_pnl=0.0,  # Not tracked in simple PortfolioManager
+            unrealized_pnl=0.0,  # Not tracked
+            total_pnl=total_pnl,
+            returns=returns,
+            drawdown=0.0,  # Not tracked
+            total_commission=0.0,  # Not tracked
+            total_trades=0,  # Not tracked
+            active_positions=active_positions,
+            positions=positions,
+        )
 
         metrics = IterationMetrics.from_iteration(
             iteration=iteration,

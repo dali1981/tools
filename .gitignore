@@ -51,3 +51,4 @@ Thumbs.db
 
 # CSV data files
 *.csv
+.env

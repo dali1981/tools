@@ -237,6 +237,8 @@ class Backtest:
                 symbols=self.symbols,
                 lookback_bars=lookback_bars,
                 interval=interval,
+                start_date=start_date,
+                end_date=end_date,
             )
 
         # 3. Validate symbol coverage and filter insufficient symbols
@@ -487,84 +489,51 @@ class Backtest:
             pl.col("close").alias("price")
         ])
 
-        # Step 2: Forward-fill weights from rebalance timestamps to ALL timestamps
-        # First, get all (timestamp, symbol) combinations
-        all_ts_symbols = (
-            price_df.select(["timestamp", "symbol"])
-            .unique()
-            .sort(["timestamp", "symbol"])
-        )
-
-        # Left join weights (only at rebalance timestamps) to all timestamps
-        weights_extended = (
-            all_ts_symbols
-            .join(constrained_weights_df, on=["timestamp", "symbol"], how="left")
+        # Step 2: Join prices to weights (at rebalance timestamps only)
+        # Weight-driven: calculations happen only at rebalance points
+        portfolio_df = (
+            constrained_weights_df
+            .join(
+                price_df.select(["timestamp", "symbol", "price"]),
+                on=["timestamp", "symbol"],
+                how="left"
+            )
             .sort(["symbol", "timestamp"])
-            # Forward-fill weights within each symbol
-            .with_columns([
-                pl.col("weight").fill_null(strategy="forward").over("symbol")
-            ])
-            # Fill initial NaNs with 0 (before first rebalance)
-            .with_columns([
-                pl.col("weight").fill_null(0.0)
-            ])
         )
 
-        # Step 3: Join weights with prices
-        position_df = weights_extended.join(price_df, on=["timestamp", "symbol"], how="left")
-
-        # Step 4: Compute position changes (weight deltas) per symbol
-        position_df = position_df.with_columns([
-            # Previous weight (lagged by 1 within each symbol)
+        # Step 3: Compute lagged values per symbol (for returns and cost calculation)
+        portfolio_df = portfolio_df.with_columns([
             pl.col("weight").shift(1).over("symbol").alias("prev_weight"),
-            # Previous price (lagged by 1 within each symbol)
             pl.col("price").shift(1).over("symbol").alias("prev_price"),
         ])
 
-        # Fill first row with 0 (no previous position)
-        position_df = position_df.with_columns([
-            pl.col("prev_weight").fill_null(0.0),
-            pl.col("prev_price").fill_null(pl.col("price")),  # Use current price for first row
+        # Step 4: Compute weight changes per symbol
+        portfolio_df = portfolio_df.with_columns([
+            (pl.col("weight") - pl.col("prev_weight").fill_null(0.0)).alias("weight_change"),
         ])
 
-        # Step 5: Compute weight changes (turnover in weight space)
-        position_df = position_df.with_columns([
-            (pl.col("weight") - pl.col("prev_weight")).alias("weight_change"),
+        # Step 5: Compute returns per symbol (between rebalances)
+        portfolio_df = portfolio_df.with_columns([
+            pl.when(pl.col("prev_price").is_not_null())
+              .then(pl.col("prev_weight") * (pl.col("price") / pl.col("prev_price") - 1.0))
+              .otherwise(0.0)
+              .alias("return_contribution")
         ])
 
-        # Step 6: Mark rebalance timestamps
-        rebalance_ts_series = pl.Series(rebalance_timestamps).cast(pl.Datetime("ms"))
-        position_df = position_df.with_columns([
-            pl.col("timestamp").is_in(rebalance_ts_series).alias("is_rebalance")
+        # Step 6: Compute transaction costs per symbol
+        cost_bps = self.executor.cost_bps if hasattr(self.executor, 'cost_bps') else 0.0
+        portfolio_df = portfolio_df.with_columns([
+            (pl.col("weight_change").abs() * cost_bps / 10000.0).alias("cost_pct")
         ])
 
-        # Step 7: Compute costs (only at rebalances)
-        # Cost = |weight_change| × cost_bps (in basis points of portfolio value)
-        cost_bps = self.executor.cost_bps / 10000.0 if hasattr(self.executor, 'cost_bps') else 0.0
-
-        position_df = position_df.with_columns([
-            pl.when(pl.col("is_rebalance"))
-            .then(pl.col("weight_change").abs() * cost_bps)
-            .otherwise(0.0)
-            .alias("cost_pct")  # Cost as % of portfolio value
-        ])
-
-        # Step 8: Compute returns from price changes
-        # Return contribution = prev_weight × (price / prev_price - 1)
-        position_df = position_df.with_columns([
-            (pl.col("prev_weight") * (pl.col("price") / pl.col("prev_price") - 1.0))
-            .alias("return_contribution")
-        ])
-
-        # Step 9: Aggregate by timestamp (sum across symbols)
+        # Step 7: Aggregate by timestamp (sum across symbols)
         portfolio_ts = (
-            position_df
+            portfolio_df
             .group_by("timestamp")
             .agg([
                 pl.col("return_contribution").sum().alias("period_return"),
                 pl.col("cost_pct").sum().alias("transaction_costs_pct"),
-                pl.col("is_rebalance").first().alias("is_rebalance"),  # All same within timestamp
-                pl.col("weight_change").abs().sum().alias("turnover"),  # Sum of absolute weight changes
+                pl.col("weight_change").abs().sum().alias("turnover"),
             ])
             .sort("timestamp")
         )
@@ -605,9 +574,19 @@ class Backtest:
             (pl.col("turnover") * pl.col("portfolio_value")).alias("volume_traded"),
         ])
 
+        # Step 13: Recompute period_return from portfolio_value changes
+        # This ensures consistency between total_return (from geometric compounding)
+        # and final portfolio value. The previous period_return from symbol-level
+        # aggregation can have numerical precision issues.
+        portfolio_ts = portfolio_ts.with_columns([
+            pl.when(pl.col("portfolio_value").shift(1).is_not_null())
+              .then((pl.col("portfolio_value") / pl.col("portfolio_value").shift(1)) - 1.0)
+              .otherwise(pl.col("net_return"))  # First period: use original net_return
+              .alias("period_return")
+        ])
+
         logger.info(
-            f"✓ Pure vectorized backtest complete: {len(portfolio_ts)} periods, "
-            f"{portfolio_ts['is_rebalance'].sum()} rebalances"
+            f"✓ Pure vectorized backtest complete: {len(portfolio_ts)} rebalance periods"
         )
 
         # Create BacktestResult directly from portfolio_ts DataFrame
@@ -616,9 +595,22 @@ class Backtest:
 
         # Calculate summary metrics
         metrics_calculator = PerformanceMetrics(asset_class='crypto')
+        # Map DataInterval values to AnnualizationFactors keys
+        # DataInterval uses '5m', '1h' etc., but AnnualizationFactors expects '5min', '1H' etc.
+        frequency_map = {
+            '1m': '1min',
+            '5m': '5min',
+            '15m': '15min',
+            '1h': '1H',
+            '4h': '4H',
+            '1d': '1D',
+            '1w': '1W',
+        }
+        interval_str = interval.value if hasattr(interval, 'value') else str(interval)
+        frequency_str = frequency_map.get(interval_str, interval_str)
         summary_metrics = metrics_calculator.compute_all(
             results=portfolio_ts,
-            frequency='1h',  # Use interval from backtest
+            frequency=frequency_str,
             initial_capital=self.initial_capital,
         )
 

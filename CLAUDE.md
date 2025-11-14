@@ -1,6 +1,53 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides architectural guidance and coding principles for working with this trading system codebase.
+
+## Clean Architecture Principles
+
+This codebase follows **Martin Fowler's Clean Architecture** patterns with strict separation of concerns and dependency rules.
+
+### Core Architectural Tenets
+
+**1. Dependency Rule: Dependencies Point Inward**
+- Outer layers depend on inner layers, NEVER the reverse
+- Domain logic (strategies, factors) knows nothing about infrastructure (execution, databases)
+- Use **Dependency Inversion**: depend on abstractions (interfaces), not concretions
+
+**2. Single Responsibility Principle**
+- Each module has **one reason to change**
+- Strategy generates signals (NOT weights, NOT orders)
+- Risk module applies constraints (NOT execution)
+- Execution submits orders (NOT business logic)
+
+**3. Separation of Concerns**
+- **Data Models** (Pydantic) ≠ **Computation Logic** (Metrics classes) ≠ **State Management** (Manager classes)
+- No mixing: Models are immutable DTOs, logic is stateless functions, managers track mutable state
+- Example: `PortfolioStats` (immutable model) vs `PortfolioMetrics` (computation) vs `PortfolioManager` (state)
+
+**4. Interface Segregation**
+- Clients depend only on interfaces they use
+- Provider pattern for pluggable implementations: `MarketDataProvider`, `IndicatorProvider`, `MarketPriceService`
+- Testing via mocks: `MockMarketDataProvider`, `MockIndicatorProvider`
+
+**5. Open/Closed Principle**
+- Open for extension (add new strategies, indicators, cost models)
+- Closed for modification (core pipeline unchanged)
+- Use composition over inheritance
+
+**6. Prefer Clean Breaks Over Backward Compatibility**
+- Legacy code creates maintenance burden
+- When refactoring, make clean architectural boundaries
+- Use git history to preserve old implementations if needed
+- Example: Moving `Order` types to `tools.orders` module prevents circular dependencies
+
+### Dependency Injection Throughout
+
+All components use **constructor injection** for testability and flexibility:
+- Strategies receive `IndicatorProvider` and `MarketDataProvider`
+- Backtest receives `Pipeline`, `Scheduler`, `DataProvider`, `Executor`, `Validator`
+- TradingSession receives `Strategy`, `RiskConstraints`, `HistoricalDataProvider`, `PriceService`
+
+**Why:** Enables testing with mocks, swapping implementations, and clear dependency graphs.
 
 ## Development Commands
 
@@ -24,1135 +71,473 @@ uv run pytest -k "test_name" -v                 # Run tests matching pattern
 uv run jupyter notebook examples/              # Launch notebook server
 ```
 
-## Code Style & Conventions
-
-**Commit Messages:**
-- **DO NOT mention "Claude" or "Claude Code" in commit messages**
-- Do not add "Generated with Claude Code" footer
-- Do not add "Co-Authored-By: Claude" attribution
-- Use imperative mood: "Add feature" not "Added feature"
-- Keep messages concise and factual
-
-**Commit Workflow:**
-- **Commit files regularly as development advances**
-- Make atomic commits focused on specific logical changes
-- Commit after completing each meaningful unit of work (e.g., after implementing a feature, fixing a bug, or refactoring a module)
-- Do not wait until everything is done - commit incrementally
-- Always exclude generated files from commits:
-  - Database files (*.db, *.sqlite)
-  - CSV/data files (*.csv, *.parquet) unless they are test fixtures
-  - Python cache (__pycache__, *.pyc, *.pyo)
-  - Build artifacts (dist/, build/, *.egg-info/)
-  - IDE files (.vscode/, .idea/) unless needed for project setup
-- Use `git add <specific-files>` to stage only source code, tests, and documentation
-- Review staged changes with `git diff --staged` before committing
-
-**Code Organization:**
-- Use abstractions and keep code lean
-- Encapsulate concepts in classes with single responsibility
-- Keep classes decoupled with clear scope
-- Encourage reusability
-- Use library code in scripts - do not duplicate functionality
-- **ALWAYS use Pydantic models over dictionaries** to express relationships between variables and objects
-
+. 
 **File Organization:**
 - Library code: `src/tools/`
 - Scripts/examples: `examples/`
 - Tests: `tests/`
 - Documentation: `docs/`
 
-**Refactoring Philosophy:**
-- **Prefer clean breaks over backward compatibility**
-- Backward compatibility cruft complicates code and creates maintenance burden
-- Use git history to preserve old implementations if needed
-- When refactoring, simplify - don't add complexity to maintain legacy code
-- If breaking changes are necessary, just make them cleanly
-- Example: Moving `Order` types from `tools.core` to `tools.orders` module - clean module boundaries matter more than preserving old import paths
-
 ## Architecture
 
-### Core Design Pattern: Strategy → Factors → Risk → Execution
+### Pipeline Architecture: Strategy → Factors → Risk → Execution
 
-The library follows a strict pipeline architecture where each module has isolated responsibilities:
+The system follows a **unidirectional data flow** with strict isolation between stages:
 
 ```
-1. Strategy (tools.strategies)
-   ↓ generates factor signals (StrategySignal)
+Domain Layer (Business Logic)
+├── 1. Strategy (tools.strategies)
+│   └── Generates factor signals (StrategySignal)
+│       - Uses IndicatorProvider (abstraction)
+│       - Uses MarketDataProvider (abstraction)
+│       - NO knowledge of weights, risk, or execution
+│
+├── 2. Factors (tools.factors.portfolio)
+│   └── Converts factors → portfolio weights (PortfolioWeights)
+│       - Cross-sectional ranking or continuous weighting
+│       - NO knowledge of risk constraints or execution
+│
+├── 3. Risk (tools.risk)
+│   └── Applies constraints (RiskConstraints → PortfolioWeights)
+│       - Filters shorts, caps positions, scales leverage
+│       - NO knowledge of execution or orders
 
-2. Factors (tools.factors.portfolio)
-   ↓ converts factors to weights (PortfolioWeights)
-
-3. Risk (tools.risk)
-   ↓ applies constraints (RiskConstraints)
-
-4. Execution (tools.execution)
-   → submits orders to exchange
+Infrastructure Layer (I/O, External Systems)
+└── 4. Execution (tools.execution)
+    └── Generates and submits orders
+        - Converts weights → orders (OrderGenerator)
+        - Submits via exchange API (ExecutionEngine)
+        - NO business logic, pure I/O
 ```
 
-**Key principle:** Each module knows nothing about downstream modules. Strategy does NOT generate weights. Factors do NOT apply risk constraints. Risk does NOT execute orders.
+**Dependency Rule Enforcement:**
+- Each stage depends ONLY on data models (DTOs) from previous stages
+- Strategy returns `StrategyResult`, NOT `PortfolioWeights`
+- Factors return `PortfolioWeights`, NOT `List[Order]`
+- Risk module doesn't execute, Execution doesn't apply business rules
 
-### Module Responsibilities
+**Why This Matters:**
+- **Testability**: Mock each stage independently
+- **Flexibility**: Swap strategies without touching risk/execution
+- **Maintainability**: Changes to execution don't ripple to strategies
 
-**tools.orders**: Order types and execution results (NEW - prevents circular imports)
-- Order type enums: `OrderSide`, `OrderType`, `OrderStatus`, `PositionSide`
-- Order models: `MarketOrder`, `LimitOrder`, `StopLossOrder`, `StopLossLimitOrder`
-- `Order`: Discriminated union type for all order types
-- `ExecutionResult`: Result of order execution
-- Imported by both `tools.core` and `tools.execution` to avoid circular dependencies
+### Module Responsibilities & Boundaries
 
-**tools.core**: Shared Pydantic models used across strategy/factor/risk modules
-- `StrategySignal`: Factor value for a single symbol (NOT weights)
-- `StrategyResult`: Complete strategy output
-- `PortfolioWeights`: Weights from factors module
-- `RiskConstraints`: Risk parameters
-- `IterationMetrics`: Complete iteration data
-- Re-exports from `tools.orders` for convenience (Order, ExecutionResult, etc.)
+**Domain Layer (Business Logic):**
 
-**tools.strategies**: Signal generation (factors only)
-- Public API: `generate_signals()` returns `StrategyResult`
-- Uses `IndicatorProvider` for indicator computation (dependency injection)
-- Does NOT compute indicators internally (delegated to provider)
-- Does NOT generate weights, apply leverage, or filter shorts
+- **tools.core**: Immutable data models (Pydantic DTOs)
+  - `StrategySignal`, `StrategyResult`, `PortfolioWeights`, `RiskConstraints`, `IterationMetrics`
+  - Re-exports from `tools.orders` for convenience
+  - **Pattern**: Frozen models with validation, NO computation logic
 
-**tools.indicators.provider**: Indicator computation abstraction (NEW - Nov 2025)
-- `IndicatorProvider` (ABC): Interface for computing indicators across symbols
-- `SingleIndicatorProvider`: Computes single indicator for cross-section
-- `MockIndicatorProvider`: Returns pre-defined values for testing
-- Separates indicator computation from strategy logic
-- Enables testing strategies without computation
-- Follows the same Provider pattern as `MarketDataProvider`
+- **tools.orders**: Order types and results (prevents circular deps)
+  - `MarketOrder`, `LimitOrder`, `StopLossOrder`, `StopLossLimitOrder`
+  - Discriminated union pattern for type-safe order handling
+  - Enums: `OrderSide`, `OrderType`, `OrderStatus`, `PositionSide`
 
-**tools.factors.portfolio**: Weight generation from factors
-- `PortfolioConstructor`: Cross-sectional ranking (top 50% long, bottom 50% short)
-- `WeightsCalculator`: Continuous weighting (cross-sectional standardization)
-- `PortfolioBacktest`: Backtest with transaction costs
-- Returns `PortfolioWeights` (Pydantic model)
+- **tools.strategies**: Signal generation (factors only)
+  - Public API: `generate_signals(data_provider, **kwargs) → StrategyResult`
+  - Uses injected `IndicatorProvider` for computation (dependency inversion)
+  - **Boundary**: Returns factor signals, NOT weights/orders
 
-**tools.risk**: Risk management and position sizing
-- `PositionSizer`: Applies `RiskConstraints` to `PortfolioWeights`
-- Filters shorts if `allow_short=False`
-- Scales to `max_leverage`
-- Caps positions at `max_position_pct`
-- Reallocates capital when shorts are filtered
+- **tools.factors.portfolio**: Weight generation from factors
+  - `PortfolioConstructor`: Cross-sectional ranking, equal-weighted longs/shorts
+    - Optional `top_k` parameter: Limit to top K longs and bottom K shorts (default: 50% split)
+  - `WeightsCalculator`: Continuous weighting via standardization
+  - **Boundary**: Returns `PortfolioWeights`, NO risk constraints applied
 
-**tools.execution**: Order execution only
-- `BinanceExchange`: Exchange API interface
-- `ExecutionEngine`: Order submission engine
-- `SafetyGuard`: Circuit breakers and risk monitoring
-- `TradingSession`: Orchestrates complete pipeline
-- `OrderGenerator`: Converts weights to rebalancing orders
+- **tools.risk**: Risk management and position sizing
+  - `PositionSizer`: Applies `RiskConstraints` to `PortfolioWeights`
+  - Filters shorts, caps positions, scales leverage, reallocates capital
+  - **Boundary**: Returns constrained weights, NO execution
 
-**tools.execution.utils**: Position liquidation and balance management (NEW - Nov 2025)
-- `liquidate_all_positions()`: Sell all positions to USDT (for strategy cleanup)
-- `ensure_usdt_balance()`: Verify/restore USDT before trading (handles stale positions)
-- `get_open_positions_from_exchange()`: Query exchange for actual balances
-- Use cases: Pre-run USDT verification, post-run cleanup, testnet liquidity management
+**Infrastructure Layer (I/O, External Systems):**
 
-**tools.backtests**: Strategy backtesting engine (Refactored Nov 2025 - dependency injection)
-- `Backtest`: Main backtest engine with dependency injection architecture
-- **Architecture**: Pure orchestrator that composes specialized components:
-  - `BacktestDataProvider`: Fetches historical OHLCV data
-  - `RebalanceScheduler`: Determines rebalancing timestamps based on `RebalanceFrequency` enum
-  - `BacktestPipeline`: Executes Strategy → Factors → Risk → Orders
-  - `SimulatedExecutor`: Executes orders in simulation with transaction costs
-  - `BacktestValidator`: Validates data quality (created in `run()` with lookback_bars)
-- **Validation**: Comprehensive data validation before execution
-  - Data availability checks (symbol coverage >= 95%)
-  - Price validity at rebalancing points (positive, finite, no NaNs)
-  - Lookback data sufficiency for strategy
-  - Required columns validation
-- **Execution Modes** (controlled by `VECTORIZED` flag in `engine.py`):
-  - **Iterative mode** (`VECTORIZED = False`): Loop-based execution, proven and stable
-  - **Vectorized mode** (`VECTORIZED = True`): 10-20x faster via pre-computed price matrix
-  - Both modes produce **identical results** (verified by tests)
-- **Performance**: Vectorized mode achieves significant speedup by:
-  - Pre-computing price matrix (pivot once, not per-timestamp)
-  - Fast O(1) price lookups instead of DataFrame filtering
-  - Batch operations where possible
-- **Usage** (Advanced API - Dependency Injection):
-  ```python
-  from tools.backtests import (
-      Backtest,
-      BacktestPipeline,
-      BacktestDataProvider,
-      RebalanceScheduler,
-      SimulatedExecutor,
-  )
-  from tools.factors.portfolio import PortfolioConstructor
-  from tools.risk import PositionSizer
-  from tools.execution.core import OrderGenerator
-  from tools.core.models import RiskConstraints, RebalanceFrequency
-  from tools.market_data import BinanceMarketDataProvider
+- **tools.execution**: Pure order execution (no business logic)
+  - `BinanceExchange`: Exchange API client
+  - `ExecutionEngine`: Order submission engine
+  - `OrderGenerator`: Converts weights → orders (pure translation)
+  - `SafetyGuard`: Circuit breakers (monitors, can block orders)
+  - `TradingSession`: Pipeline orchestrator (composes Strategy → Factors → Risk → Execution)
 
-  # Construct components explicitly
-  symbols = ["BTCUSDT", "ETHUSDT"]
+- **tools.portfolio**: Portfolio state tracking
+  - `PortfolioManager`: Multi-symbol position tracking, PnL calculation
+  - Records trades to SQLite (persistence layer)
+  - **Pattern**: Mutable state manager, delegates computation to `PortfolioMetrics`
 
-  pipeline = BacktestPipeline(
-      strategy=strategy,
-      portfolio_constructor=PortfolioConstructor(),
-      position_sizer=PositionSizer(RiskConstraints(max_leverage=1.0, allow_short=False)),
-      order_generator=OrderGenerator(min_notional=10.0),
-  )
+- **tools.metrics**: Computation logic separated from data/state
+  - `PortfolioMetrics`: Computes statistics from `PortfolioManager` state
+  - Returns immutable `PortfolioStats`, `PositionStats` models
+  - **Pattern**: Stateless computation, receives manager → returns DTO
 
-  scheduler = RebalanceScheduler(RebalanceFrequency.DAILY)  # Enum required
+- **tools.market_data**: Data provider abstractions (strategy pattern)
+  - `MarketDataProvider` (ABC): Historical OHLCV data
+    - Implementations: `BinanceMarketDataProvider`, `DeltaLakeMarketDataProvider`, `MockMarketDataProvider`
+  - `MarketPriceService` (ABC): Live ticker prices
+    - Implementations: `BinanceMarketPriceService`, `MockMarketPriceService`
+  - **Why separate**: Historical (multi-bar DataFrames) vs live (single-price dict) have different interfaces
 
-  market_data = BinanceMarketDataProvider(exchange)
-  data_provider = BacktestDataProvider(market_data)
+- **tools.indicators**: Multi-backend technical indicators
+  - Backend-agnostic: Pandas, Polars, PyArrow (engine abstraction)
+  - `IndicatorProvider` (ABC): Computation interface for strategies
+    - Implementations: `SingleIndicatorProvider`, `MockIndicatorProvider`
+  - **Pattern**: Provider pattern enables testing without computation
 
-  executor = SimulatedExecutor(cost_bps=10.0, trade_recorder=None)
+- **tools.backtests**: Backtesting engine with dependency injection
+  - `Backtest`: Pure orchestrator, composes specialized components
+  - Components: `BacktestPipeline`, `RebalanceScheduler`, `BacktestDataProvider`, `SimulatedExecutor`, `BacktestValidator`
+  - **Architecture**: All dependencies injected, NOT created internally
+  - **Performance**: Vectorized mode (10-20x faster) via pre-computed price matrix
 
-  # Inject components
-  backtest = Backtest(
-      pipeline=pipeline,
-      scheduler=scheduler,
-      data_provider=data_provider,
-      executor=executor,
-      validator=None,  # Created in run() with lookback_bars
-      initial_capital=100_000,
-      symbols=symbols,
-  )
+- **tools.trading_cost**: Pluggable transaction cost models
+  - Composable: spread + slippage + market impact
+  - Strategy pattern: multiple implementations per component type
+  - Used by both backtests and live execution
 
-  # Run backtest
-  result = backtest.run(
-      start_date=start,
-      end_date=end,
-      interval='1h',
-      lookback_bars=100,
-  )
-  ```
-- **Validation Errors**: Raises `BacktestValidationError` for:
-  - Empty or missing data
-  - Invalid prices at rebalance points
-  - Insufficient lookback data
-  - Missing required columns
+- **tools.streaming**: Real-time data (WebSocket monitoring)
+  - `ConnectionMonitor`: WebSocket health monitoring
+  - StreamConsumers: Exchange-specific implementations
 
-**tools.portfolio**: Portfolio state tracking (top-level module)
-- `PortfolioManager`: Multi-symbol position tracking and PnL
-- Records trades to SQLite database
-- Calculates realized/unrealized PnL, returns, Sharpe ratio
+- **tools.sampling**: Data sampling and aggregation
+  - Information-driven bars, time-based aggregation, z-score normalization
 
-**tools.streaming**: Real-time market data (top-level module)
-- `ConnectionMonitor`: WebSocket connection health monitoring
-- StreamConsumers for real-time trade/bar data (exchange-specific)
+- **tools.utils**: Cross-cutting concerns (logging)
+  - `setup_logging()`: Centralized logging configuration
 
-**tools.indicators**: Multi-backend technical indicators
-- Backend-agnostic (Pandas, Polars, PyArrow)
-- 35+ indicators (SMA, RSI, MACD, etc.)
-- `IndicatorExecutor` for computation
+### Type Safety Guidelines
 
-**tools.sampling**: Data sampling and aggregation
-- Information-driven bars
-- Time-based aggregation
-- Z-score normalization
-
-**tools.market_data**: Market microstructure analysis and data providers
-- `MarketDataProvider`: Abstract interface for historical OHLCV data
-- `BinanceMarketDataProvider`: Fetch historical data from Binance API
-- `DeltaLakeMarketDataProvider`: Fetch data from Delta Lake on S3/MinIO
-- `MockMarketDataProvider`: Mock provider for testing
-- `MarketPriceService`: Abstract interface for live ticker prices
-- `BinanceMarketPriceService`: Fetch live prices from Binance
-- `MockMarketPriceService`: Mock price service for testing
-- `SpreadAnalyzer`: Analyze bid-ask spreads
-- `ImpactEstimator`: Estimate market impact
-
-**tools.metrics**: Metrics computation (top-level module)
-- `PortfolioMetrics`: Compute portfolio statistics from PortfolioManager state (live trading)
-- Separates computation logic from data models (Pydantic) and state tracking (Manager classes)
-- Returns immutable `PortfolioStats` and `PositionStats` models
-- For comprehensive backtesting metrics, see `tools.factors.portfolio.PerformanceMetrics`
-
-**tools.trading_cost**: Transaction cost models (top-level module)
-- Pluggable transaction cost modeling for backtests and live execution
-- `TransactionCostModel`: Composable cost model (spread + slippage + market impact)
-- Spread models: `ConstantSpread`, `TieredSpread`, `CustomSpread`, `PiecewiseSpread`
-- Slippage models: `ConstantSlippage`, `VolumeBasedSlippage`
-- Impact models: `KyleLambdaImpact`, `LinearImpact`, `AlmgrenChrissImpact`
-- Used by both `PortfolioBacktest` (research) and live execution
-
-**tools.utils**: Utilities including centralized logging
-- `setup_logging()`: Centralized logging configuration
-
-**tools.factors**: Research/backtesting tools (LEGACY - see notes below)
-- ⚠️ Marked as legacy for production use, maintained for research notebooks
-- Active: `PortfolioConstructor`, `PortfolioBacktest`, `PerformanceMetrics`
-- Deprecated: `S3Loader` (use `DeltaLakeMarketDataProvider`), `config` (use env vars)
-
-### Multi-Backend Support
-
-Indicators support Pandas, Polars, and PyArrow via engine abstraction:
-- `PandasEngine`: For Pandas DataFrames
-- `PolarsEngine`: For Polars DataFrames
-- `PyArrowEngine`: For PyArrow Tables
-
-Write indicators backend-agnostically using engine methods.
-
-### Type Safety and Data Modeling
-
-**ALWAYS use Pydantic models over dictionaries** to express relationships between variables and concepts:
-
-**❌ Wrong:**
+**1. Always Use Pydantic Models (Never Dicts)**
 ```python
-stats = {
-    "total_value": 10000.0,
-    "cash": 5000.0,
-    "returns": 0.05,
-    "positions": {...}
-}
+# ❌ Wrong: Untyped dictionary
+stats = {"total_value": 10000.0, "cash": 5000.0}
 
-# Dict access is error-prone
-value = stats["total_value"]  # No type checking
-return_pct = stats["total_return_pct"]  # KeyError! Field doesn't exist
+# ✅ Correct: Typed Pydantic model
+stats = PortfolioStats(total_value=10000.0, cash_balance=5000.0)
 ```
 
-**✅ Correct:**
+**Why:**
+- Type safety (IDE autocomplete, mypy validation)
+- Automatic validation on construction
+- Immutability via `frozen=True`
+- Self-documenting with type hints
+
+**2. Separate Data, Computation, and State**
+
+| Concern | Pattern | Location | Example |
+|---------|---------|----------|---------|
+| **Data** | Frozen Pydantic models (DTOs) | `tools.core.models` | `PortfolioStats`, `StrategyResult` |
+| **Computation** | Stateless functions/classes | `tools.metrics` | `PortfolioMetrics.compute_stats()` |
+| **State** | Mutable manager classes | Module-specific | `PortfolioManager`, `SafetyGuard` |
+
+**Anti-pattern:** Mixing computation logic into data models
 ```python
-from tools.core.models import PortfolioStats, PositionStats
-
-stats = PortfolioStats(
-    total_value=10000.0,
-    cash_balance=5000.0,
-    returns=0.05,
-    positions={...}
-)
-
-# Type-safe attribute access
-value = stats.total_value  # Type checker validates
-return_pct = stats.total_return_pct  # Property exists and works
-```
-
-**Principles:**
-- All models use Pydantic with validation
-- Frozen models (`model_config = ConfigDict(frozen=True)`) for immutability
-- Type hints throughout codebase
-- NO dictionaries for data structures - use Pydantic models
-
-**Benefits:**
-1. **Type safety**: Catch errors at development time (IDE, mypy)
-2. **Validation**: Pydantic validates data on construction
-3. **Immutability**: Use `frozen=True` to prevent mutations
-4. **Documentation**: Fields are self-documenting with type hints
-5. **IDE support**: Autocomplete and refactoring tools work properly
-6. **Properties**: Add computed properties like `total_return_pct`
-
-**Separation of Concerns - Data vs Computation:**
-
-Separate immutable data (Pydantic models) from computation logic (Metrics classes):
-
-```python
-# ❌ Wrong: Computation logic in data model
+# ❌ Wrong: Business logic in DTO
 class PortfolioStats(BaseModel):
-    cash: float
-    positions: dict
+    def compute_total_value(self): ...  # Don't do this
 
-    def compute_total_value(self):  # Don't mix computation with data
-        return self.cash + sum(p["value"] for p in self.positions.values())
-
-# ✅ Correct: Separate concerns
-# 1. Pydantic model = Immutable data (in tools.core.models)
+# ✅ Correct: Separate DTO and computation
 class PortfolioStats(BaseModel):
     model_config = ConfigDict(frozen=True)
-
-    cash_balance: float
     total_value: float  # Pre-computed
-    positions: dict[str, PositionStats]
 
-# 2. Metrics class = Computation logic (in tools.metrics)
 class PortfolioMetrics:
     @staticmethod
-    def compute_stats(portfolio: PortfolioManager) -> PortfolioStats:
-        total_value = portfolio.cash + sum(...)
-        return PortfolioStats(cash_balance=portfolio.cash, total_value=total_value, ...)
-
-# 3. Manager class = State tracking (in respective module)
-class PortfolioManager:
-    def get_stats(self) -> PortfolioStats:
-        return PortfolioMetrics.compute_stats(self)  # Delegate
+    def compute_stats(manager: PortfolioManager) -> PortfolioStats: ...
 ```
 
-**Architecture Pattern:**
-- **tools.core.models**: Pydantic models (immutable data structures)
-- **tools.metrics**: Metrics classes (computation logic)
-- **tools.{portfolio,execution,etc}**: Manager classes (state tracking)
+**3. Use Enums and Discriminated Unions**
+- Order types: `OrderSide.BUY`, not `"BUY"`
+- Discriminated unions: `Order = MarketOrder | LimitOrder | ...`
+- Pattern matching: Use Python 3.10+ `match/case` for type-safe dispatch
 
-### Order Submission Pattern
+## Coding Guidelines
 
-**ALWAYS use typed Order objects** for order submission to exchanges:
+### Order Submission: Type-Safe Pattern
 
-**❌ Wrong (old dict-based API):**
+**Always use typed Order objects with enums:**
 ```python
-# Don't do this - deprecated pattern
-result = executor.submit_order(
-    symbol="BTCUSDT",
-    side="BUY",
-    quantity=0.001,
-    order_type="MARKET"
-)
+# ❌ Wrong: String-based (deprecated)
+result = executor.submit_order(symbol="BTCUSDT", side="BUY", quantity=0.001, order_type="MARKET")
 
-# Dict access is error-prone
-if result.get("status") == "FILLED":  # String comparison, no type safety
-    price = result["price"]  # What if key doesn't exist?
-```
-
-**✅ Correct (typed objects with enums):**
-```python
-from tools.core.models import MarketOrder, LimitOrder, OrderSide, OrderStatus
-from tools.execution import BinanceExchange, ExecutionEngine
-
-# Initialize exchange and engine
-exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
-engine = ExecutionEngine(exchange)
-
-# Create typed order
-order = MarketOrder(
-    symbol="BTCUSDT",
-    side=OrderSide.BUY,
-    quantity=0.001
-)
-
-# Submit order - returns typed ExecutionResult
+# ✅ Correct: Typed objects with enums
+order = MarketOrder(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001)
 result = engine.submit_order(order)
 
-# Type-safe access with autocomplete
-if result.is_filled:  # Property, not string comparison
-    print(f"✓ Filled at ${result.average_price:.2f}")
-    print(f"  Commission: ${result.commission:.4f} {result.commission_asset}")
-    print(f"  Status: {result.status.value}")  # Enum, validated
-
-# Limit order example
-limit_order = LimitOrder(
-    symbol="ETHUSDT",
-    side=OrderSide.SELL,
-    quantity=1.0,
-    price=3000.0,
-    time_in_force="GTC"
-)
-result = executor.submit_order(limit_order)
+if result.is_filled:
+    print(f"Filled at ${result.average_price:.2f}")
 ```
 
-**Order Type Hierarchy:**
+**Order Type Hierarchy (Discriminated Union):**
+- `MarketOrder`: Immediate execution at market price
+- `LimitOrder`: Execution at specified price (requires `price`)
+- `StopLossOrder`: Triggered market order (requires `stop_price`)
+- `StopLossLimitOrder`: Triggered limit order (requires both prices)
 
-The system uses a discriminated union pattern for type-safe order handling:
+**Key Rules:**
+- Use enums: `OrderSide.BUY`, not `"BUY"`
+- Orders are frozen (immutable after creation)
+- Pattern matching: Use `match/case` for order type dispatch
 
-- `MarketOrder`: Executes at current market price (no price needed)
-- `LimitOrder`: Executes at specified price or better (requires price)
-- `StopLossOrder`: Triggers market order when stop price reached (requires stop_price)
-- `StopLossLimitOrder`: Triggers limit order at stop price (requires both prices)
+### Testing Principles
 
-**Type Safety Benefits:**
+**Test Structure:**
+- `tests/test_strategies/`, `tests/test_factors/`, `tests/test_risk/`, `tests/test_execution/`, `tests/test_indicators/`
 
-1. **Compile-time validation:** Can't create LimitOrder without price
-2. **Enum safety:** OrderSide.BUY validated at construction
-3. **Immutable:** Orders are frozen after creation (can't modify accidentally)
-4. **Pattern matching:** Use Python 3.10+ match/case for order type logic
-5. **IDE support:** Full autocomplete for all fields and methods
-
-**Pattern Matching Example:**
-```python
-match order:
-    case MarketOrder():
-        print("Market order - will execute immediately")
-    case LimitOrder(price=price):
-        print(f"Limit order at ${price:.2f}")
-    case StopLossOrder(stop_price=stop):
-        print(f"Stop loss triggered at ${stop:.2f}")
-```
-
-**Batch Submission with Error Handling:**
-```python
-orders = [order1, order2, order3]
-
-# Submit each order individually
-for i, order in enumerate(orders):
-    result = engine.submit_order(order)
-    if result.is_filled:
-        print(f"✓ Order {i+1} filled: {result.order_id}")
-    else:
-        print(f"✗ Order {i+1} failed: {result.status.value}")
-```
-
-**Common Pitfalls:**
-
-❌ **Don't use strings for enums:**
-```python
-# Wrong
-order = MarketOrder(symbol="BTCUSDT", side="BUY", quantity=0.001)  # Error!
-```
-
-✅ **Use enum values:**
-```python
-# Correct
-order = MarketOrder(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001)
-```
-
-❌ **Don't try to modify orders:**
-```python
-# Wrong - orders are frozen
-order.quantity = 0.002  # ValidationError!
-```
-
-✅ **Create new order:**
-```python
-# Correct
-new_order = MarketOrder(symbol=order.symbol, side=order.side, quantity=0.002)
-```
-
-### Backward Compatibility
-
-Legacy code imports `FactorStrategy` from `tools.execution` (deprecated location). New code should import from `tools.strategies`.
-
-## Testing Strategy
-
-Tests validate separation of concerns and prevent regression:
-
-**Test structure:**
-- `tests/test_strategies/`: Strategy module tests
-- `tests/test_factors/`: Portfolio construction tests
-- `tests/test_risk/`: Risk management tests
-- `tests/test_execution/`: Execution tests
-- `tests/test_indicators/`: Indicator tests
-
-**Key test patterns:**
-- Test public APIs only (internal methods are tested indirectly)
-- Validate immutability (frozen Pydantic models)
+**Key Patterns:**
+- Test public APIs only (internals tested indirectly)
+- Validate immutability (frozen models)
 - Test edge cases (empty data, single symbol, odd numbers)
-- Regression tests validate architectural boundaries (e.g., strategy has no `max_leverage`)
+- Regression tests enforce architectural boundaries (e.g., strategy has no `max_leverage`)
+- Use mocks: `MockIndicatorProvider`, `MockMarketDataProvider` for isolated unit tests
 
-## Common Pitfalls
+### Common Anti-Patterns to Avoid
 
-**❌ Wrong:**
+**❌ Mixing concerns:**
 ```python
-strategy = FactorStrategy(symbols=["BTCUSDT"], max_leverage=1.0)  # Strategy shouldn't handle risk
+strategy = FactorStrategy(max_leverage=1.0)  # Strategy shouldn't handle risk
 factors = strategy.compute_factor(df)  # Internal method exposed
-weights = strategy.rank_and_weight(factors)  # Mixing concerns
 ```
 
-**✅ Correct:**
+**✅ Respect boundaries:**
 ```python
-# 1. Strategy generates factors
-from tools.market_data import BinanceMarketDataProvider
+# 1. Strategy → factors
+result = strategy.generate_signals(data_provider, lookback_bars=100)
 
-provider = BinanceMarketDataProvider(executor)
-result = strategy.generate_signals(provider, lookback_bars=100, interval="1h")
-
-# 2. Factors module generates weights
+# 2. Factors → weights
+# Default: 50% split (top 50% long, bottom 50% short)
 constructor = PortfolioConstructor()
 weights = constructor.construct_portfolio(result)
 
-# 3. Risk module applies constraints
-constraints = RiskConstraints(max_leverage=1.0, allow_short=False)
-sizer = PositionSizer(constraints)
+# Alternative: Limit to top K positions
+# Example: top 3 longs + bottom 3 shorts
+constructor = PortfolioConstructor(top_k=3)
+weights = constructor.construct_portfolio(result)
+
+# 3. Risk → constrained weights
 constrained = sizer.apply_constraints(weights, prices, capital)
 
-# 4. Or use TradingSession to orchestrate:
-from tools.market_data import BinanceMarketPriceService
-
-historical_data = BinanceMarketDataProvider(executor)
-price_service = BinanceMarketPriceService(executor)
-
-session = TradingSession(
-    strategy=strategy,
-    risk_constraints=constraints,
-    historical_data_provider=historical_data,
-    price_service=price_service
-)
-metrics = session.run_iteration(executor, portfolio, guard, iteration)
+# 4. Execution → orders
+orders = order_generator.generate_orders(constrained, portfolio, prices)
 ```
 
-## Key Implementation Details
+**Or use TradingSession to orchestrate the pipeline automatically.**
 
-**Factor Ranking:** Higher factor values (closer to 0) go long, lower values (more negative) go short.
-- Example: factors [-10, -30, -70, -90] → long: [-10, -30], short: [-70, -90]
+## Implementation Notes
 
-**Capital Reallocation:** When shorts are filtered (`allow_short=False`), remaining longs are scaled to deploy full capital (gross_leverage = max_leverage).
+**Factor Ranking Convention:**
+- Higher factor values (closer to 0) → long positions
+- Lower factor values (more negative) → short positions
+- Example: `[-10, -30, -70, -90]` → long: `[-10, -30]`, short: `[-70, -90]`
 
-**Position Capping:** Two-step process:
-1. Cap oversized positions at `max_position_pct`
+**Capital Reallocation:**
+- When `allow_short=False`, remaining longs scaled to deploy full capital
+- Result: `gross_leverage = max_leverage` (all capital deployed)
+
+**Position Sizing (Two-Step):**
+1. Cap oversized positions at `max_position_pct` (0.95 default)
 2. Scale all positions to maintain `max_leverage`
 
-**Circuit Breaker Modes:**
-- `drawdown_from_peak=False` (default): Calculate from initial balance
-- `drawdown_from_peak=True`: Calculate from peak balance (more conservative)
+**SafetyGuard Circuit Breakers:**
+- `drawdown_from_peak=False` (default): From initial balance
+- `drawdown_from_peak=True`: From peak balance (more conservative)
 
-## Testnet Best Practices: USDT Management & Liquidation
+## Testnet Best Practices
 
-When running live trading strategies on testnet, follow these best practices to maintain liquidity:
+### USDT Management for Interrupted Runs
 
-### Problem: USDT Depletion After Interrupted Runs
+**Problem:** After Ctrl+C interruptions, testnet account has insufficient USDT (capital locked in open positions).
 
-**Symptom:** After multiple Ctrl+C interruptions, testnet account has insufficient USDT to start new strategy runs. All capital is locked in open positions (BTC, ETH, etc.).
-
-**Root Cause:** Positions opened during strategy runs remain open after interruption, depleting available USDT for next run.
-
-### Solution: Pre-Run Verification + Post-Run Liquidation
+**Solution:** Two-phase lifecycle with pre-run verification and post-run cleanup.
 
 **Pattern:**
 ```python
 from tools.execution.utils import ensure_usdt_balance, liquidate_all_positions
 
-# 1. Pre-run: Ensure sufficient USDT
-try:
-    usdt_balance = ensure_usdt_balance(
-        exchange=exchange,
-        engine=engine,
-        initial_capital=INITIAL_CAPITAL,
-        symbols=SYMBOLS
-    )
-except ValueError as e:
-    logger.error(f"Insufficient USDT: {e}")
-    sys.exit(1)
+# Phase 1: Pre-run setup (NO SafetyGuard yet)
+# 1. Initialize exchange, engine, portfolio
+# 2. Ensure sufficient USDT (liquidates stale positions if needed)
+actual_balance = ensure_usdt_balance(exchange, engine, INITIAL_CAPITAL, SYMBOLS)
+portfolio.cash_balance = actual_balance
 
-# 2. Trading loop with cleanup
+# Phase 2: Trading loop (SafetyGuard active)
+# 3. Create SafetyGuard with actual balance
+guard = SafetyGuard(initial_balance=actual_balance, restore_state=not FRESH_START_MODE)
+
+# 4. Run strategy iterations with monitoring
 try:
     while True:
-        # ... run strategy iterations ...
-        pass
+        metrics = session.run_iteration(engine, portfolio, guard, iteration)
 except KeyboardInterrupt:
-    logger.info("Shutdown requested")
+    pass
 finally:
-    # 3. Post-run: Liquidate all positions to USDT
-    liquidate_all_positions(
-        portfolio=portfolio,
-        engine=engine,
-        price_service=price_service
-    )
+    # 5. Post-run: Liquidate all positions to USDT
+    liquidate_all_positions(portfolio, engine, price_service)
 ```
 
-### How It Works
+**Why Two Phases:**
+- Pre-run USDT setup should NOT be monitored by SafetyGuard (not strategy execution)
+- Prevents SafetyGuard from blocking setup due to restored OPEN state from previous violations
+- Fresh start mode for testnet: `restore_state=False` (ignore previous SafetyGuard state)
 
-**Pre-Run (`ensure_usdt_balance`)**:
-1. Checks current USDT balance from exchange
-2. If insufficient (< initial_capital):
-   - Queries exchange for all open positions (stale from previous runs)
-   - Liquidates those positions (market sell orders)
-   - If still insufficient, sells BTC as fallback
-3. Validates final balance >= initial_capital
-4. Proceeds with trading or raises ValueError
+**Functions:**
+- `ensure_usdt_balance()`: Checks balance, liquidates stale positions, validates >= initial_capital
+- `liquidate_all_positions()`: Sells all holdings to USDT (cleanup)
 
-**Post-Run (`liquidate_all_positions`)**:
-1. Fetches current prices for all symbols
-2. For each position with quantity > 0:
-   - Creates MarketOrder(symbol, OrderSide.SELL, quantity)
-   - Submits order via ExecutionEngine
-   - Records trade in PortfolioManager (updates realized PnL)
-3. Returns execution results
+**See:** `examples/21_live_trading_refactored.py` for complete implementation.
+
+## Pipeline Data Flow
+
+The pipeline transforms data through stages, with each stage operating on DTOs from the previous stage:
+
+```
+1. Strategy
+   Input:  Historical OHLCV (via MarketDataProvider)
+   Process: Compute indicators → factor values
+   Output: StrategyResult (factor signals)
+
+2. Factors
+   Input:  StrategyResult
+   Process: Cross-sectional ranking/weighting
+   Output: PortfolioWeights (unconstrained)
+
+3. Risk
+   Input:  PortfolioWeights + current prices + capital
+   Process: Filter shorts, cap positions, scale leverage
+   Output: PortfolioWeights (constrained)
+
+4. Execution
+   Input:  PortfolioWeights + current portfolio state
+   Process: Compute deltas → generate orders → submit
+   Output: ExecutionResults → update PortfolioManager
+
+5. Monitoring
+   SafetyGuard: Circuit breaker checks before/after each order
+   PortfolioManager: Records trades, updates PnL
+```
+
+**Key Invariants:**
+- Strategy outputs factors (NOT weights)
+- Risk constraints ONLY in Risk module (NOT in Strategy/Factors)
+- Execution does NOT modify weights (pure translation)
+- SafetyGuard monitors (does NOT control business logic)
+
+## Data Providers
+
+**Historical OHLCV (`MarketDataProvider` implementations):**
+- `BinanceMarketDataProvider`: Fetch from Binance API (live/testnet)
+- `DeltaLakeMarketDataProvider`: Fetch from Delta Lake on S3/MinIO
+- `MockMarketDataProvider`: Mock for testing
+
+**Live Prices (`MarketPriceService` implementations):**
+- `BinanceMarketPriceService`: Real-time ticker prices from Binance
+- `MockMarketPriceService`: Mock for testing
+
+**Why Separate Historical vs Live:**
+- Historical: Multi-bar DataFrames for strategy indicators (e.g., 100 bars of 1h data)
+- Live: Single current price per symbol for portfolio valuation/order generation
+
+## Recent Architectural Refactorings (Nov 2025)
+
+### IndicatorProvider Pattern (Strategies)
+
+**What Changed:**
+- Indicator computation separated from strategy logic via `IndicatorProvider` interface
+- Strategies receive `IndicatorProvider` via constructor injection
+- Strategies call `data_provider.get_ohlcv_multi()` for historical data
 
 **Benefits:**
-- ✅ Handles stale positions from interrupted runs
-- ✅ Ensures sufficient USDT before trading starts
-- ✅ Cleans up positions on exit (Ctrl+C or normal)
-- ✅ Frees testnet liquidity for next run
-- ✅ Maintains proper realized PnL tracking
+- **Testability**: Use `MockIndicatorProvider` to test factor logic without computation
+- **Flexibility**: Swap computation implementations (single, batch, cached, remote)
+- **Consistency**: Same Provider pattern as `MarketDataProvider`
 
-**Example:** See `examples/21_live_trading_refactored.py` for complete implementation.
-
-### SafetyGuard Lifecycle: Two-Phase Initialization
-
-**Problem:** SafetyGuard was created early and restored OPEN state from previous runs, blocking pre-run setup (USDT verification/buying).
-
-**Solution:** Separate setup phase from trading phase.
-
-**Phase 1: Pre-Run Setup** (No SafetyGuard)
+**Pattern:**
 ```python
-# 1. Initialize exchange, engine, portfolio (with placeholder balance)
-exchange = BinanceExchange(...)
-engine = ExecutionEngine(exchange)
-portfolio = PortfolioManager(initial_balance=INITIAL_CAPITAL, symbols=SYMBOLS)
-
-# 2. Initialize strategy, risk constraints, data services
-strategy = FactorStrategy(...)
-risk_constraints = RiskConstraints(...)
-historical_data = BinanceMarketDataProvider(exchange)
-price_service = BinanceMarketPriceService(exchange)
-session = TradingSession(...)
-
-# 3. Run USDT verification/buying (not monitored)
-actual_balance = ensure_usdt_balance(exchange, engine, INITIAL_CAPITAL, SYMBOLS)
-
-# 4. Update portfolio with actual balance
-portfolio.initial_balance = actual_balance
-portfolio.cash_balance = actual_balance
-```
-
-**Phase 2: Strategy Execution** (SafetyGuard Active)
-```python
-# 5. NOW create SafetyGuard with actual balance
-guard = SafetyGuard(
-    initial_balance=actual_balance,  # Use real balance from exchange
-    max_drawdown=0.20,
-    max_trades_per_hour=20,
-    restore_state=not FRESH_START_MODE,  # Fresh start for testnet
-)
-
-# 6. Start trading loop (SafetyGuard only monitors strategy execution)
-while True:
-    metrics = session.run_iteration(engine, portfolio, guard, iteration, exchange=exchange)
-```
-
-**Benefits:**
-- ✅ Setup phase isolated from monitoring
-- ✅ Fresh start mode for testnet (no previous state restoration)
-- ✅ Accurate baseline (drawdown from actual balance after setup)
-- ✅ No surprise blocks from previous violations
-
-**Configuration:**
-```python
-FRESH_START_MODE = True  # True = fresh start each run (testnet)
-                         # False = restore state (production continuity)
-```
-
-## Trading Pipeline Architecture
-
-The system follows strict separation of concerns through a clear pipeline:
-
-### Pipeline Flow
-
-**Step 1: Strategy** (`tools.strategies`)
-- Generates raw factor values for each symbol
-- Uses `IndicatorProvider` to compute indicators (dependency injection)
-- **Output:** `StrategyResult` with `StrategySignal` objects (factor values)
-- **Example:** Inverted RSI values {BTCUSDT: -85, ETHUSDT: -45}
-
-**Step 2: Factor-to-Weight Conversion** (`tools.factors.portfolio`)
-- `PortfolioConstructor` performs cross-sectional ranking
-- Converts factor values → portfolio weights (equal-weight by default)
-- **Input:** `StrategyResult` (factor values)
-- **Output:** `PortfolioWeights` (unconstrained)
-- **Example:** {BTCUSDT: +0.5, ETHUSDT: -0.5} (top 50% long, bottom 50% short)
-
-**Step 3: Risk Constraints** (`tools.risk`)
-- `PositionSizer` applies risk constraints to weights
-- **Constraints applied:**
-  - Filter shorts if `allow_short=False`
-  - Cap individual positions at `max_position_pct` (0.95 default)
-  - Scale weights to `max_leverage` (1.0 default for spot)
-  - Filter positions below `min_position_value` ($10 default)
-- **Input:** `PortfolioWeights` (unconstrained)
-- **Output:** `PortfolioWeights` (constrained)
-- **Example:** {BTCUSDT: +1.0, ETHUSDT: 0.0} (short filtered, reallocated)
-
-**Step 4: Order Generation** (`tools.execution`)
-- `OrderGenerator` converts target weights to rebalancing orders
-- Compares target vs current positions (delta)
-- Applies exchange-specific precision rules
-- Filters orders below `min_notional` ($10 Binance minimum)
-- **Input:** `PortfolioWeights` (constrained), current `PortfolioManager` state
-- **Output:** `List[Order]` (MarketOrder objects)
-
-**Step 5: Execution** (`tools.execution`)
-- `SafetyGuard` checks `can_trade()` before each order (circuit breaker)
-- `ExecutionEngine` submits orders to exchange via `BinanceExchange`
-- `PortfolioManager` records trades and tracks PnL
-- `SafetyGuard` records trades via `record_trade()` (monitoring)
-
-### Key Principles
-
-1. **Strategy outputs factors, NOT weights**
-   - Strategy computes indicators and factor values
-   - PortfolioConstructor converts factors → weights
-   - Clean separation of concerns
-
-2. **Risk constraints ONLY in Risk module**
-   - Strategy does NOT apply leverage or filter shorts
-   - PortfolioConstructor does NOT apply constraints
-   - PositionSizer is the single source of truth for risk management
-
-3. **Execution does NOT modify weights**
-   - OrderGenerator just converts weights → orders
-   - ExecutionEngine just submits orders
-   - No business logic in execution layer
-
-4. **SafetyGuard monitors, does NOT control**
-   - Can block orders (circuit breaker)
-   - Tracks metrics (drawdown, consecutive losses)
-   - Does NOT modify weights or orders
-
-## Data Sources
-
-**Delta Lake on S3/MinIO:**
-```python
-from tools.market_data import DeltaLakeMarketDataProvider
-
-provider = DeltaLakeMarketDataProvider(
-    table_path="s3://binance-data/warehouse/liquid_100_5m",
-    endpoint_url="http://localhost:9000",
-    access_key="minioadmin",  # Or set AWS_ACCESS_KEY_ID env var
-    secret_key="minioadmin"   # Or set AWS_SECRET_ACCESS_KEY env var
-)
-df = provider.get_ohlcv("BTCUSDT", interval="5m", limit=100)
-```
-
-**Binance Live/Testnet:**
-```python
-from tools.execution import BinanceExchange
-from tools.market_data import BinanceMarketDataProvider
-
-exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
-provider = BinanceMarketDataProvider(exchange)
-```
-
-## Strategy Refactoring (2025-11)
-
-### Overview
-
-Strategies have been refactored to follow dependency injection and separation of concerns:
-
-1. **Strategy Base Class**: All strategies now inherit from `Strategy` (ABC)
-2. **MarketDataProvider Interface**: Data fetching is decoupled from strategies
-3. **IndicatorProvider Pattern**: Indicator computation is separated from strategy logic (NEW)
-
-### Key Changes - IndicatorProvider Pattern (Nov 2025)
-
-**Before (OLD - Direct indicator computation):**
-```python
-# Strategies computed indicators internally
-from tools.strategies import FactorStrategy
-from tools.indicators import RSI, ScalarMultiply, IndicatorExecutor
-
-indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
-executor = IndicatorExecutor()
-
-strategy = FactorStrategy(
-    symbols=["BTCUSDT"],
-    indicator=indicator,
-    indicator_executor=executor
-)
-```
-
-**After (NEW - IndicatorProvider):**
-```python
-# Strategies use IndicatorProvider for computation
-from tools.strategies import FactorStrategy
-from tools.indicators import RSI, ScalarMultiply
-from tools.indicators.provider import SingleIndicatorProvider
-
-# Create indicator provider
+# Create provider with indicator definition
 indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
 indicator_provider = SingleIndicatorProvider(indicator)
 
-# Create strategy with provider (clean separation)
-strategy = FactorStrategy(
-    symbols=["BTCUSDT"],
-    indicator_provider=indicator_provider
-)
+# Inject into strategy
+strategy = FactorStrategy(symbols=["BTCUSDT"], indicator_provider=indicator_provider)
 
-# Generate signals using data provider
-from tools.market_data import BinanceMarketDataProvider
-data_provider = BinanceMarketDataProvider(exchange)
-result = strategy.generate_signals(data_provider, lookback_bars=100, interval="1h")
+# Strategy uses data provider for OHLCV, indicator provider for computation
+result = strategy.generate_signals(data_provider, lookback_bars=100)
 ```
 
-### Benefits
-
-1. **Separation of Concerns**: Indicator computation vs. factor logic are separate
-2. **Testability**: Use `MockIndicatorProvider` for testing factor logic without computation
-3. **Reusability**: Pre-compute indicators once, use in multiple strategies
-4. **Flexibility**: Swap computation implementations (single, batch, cached, remote)
-5. **Consistency**: Follows same Provider pattern as `MarketDataProvider`
-
-### Creating Custom Strategies
-
+**Testing:**
 ```python
-from tools.strategies import Strategy
-from tools.core.models import StrategyResult, StrategySignal
-
-class MyCustomStrategy(Strategy):
-    def __init__(self, symbols, my_params):
-        self._symbols = symbols
-        self.my_params = my_params
-
-    @property
-    def symbols(self) -> list[str]:
-        return self._symbols
-
-    def generate_signals(self, data_provider, **kwargs):
-        # Fetch data
-        df = data_provider.get_ohlcv_multi(self.symbols, interval="1h", limit=100)
-
-        # Compute your factors
-        factors = self._compute_my_custom_factor(df)
-
-        # Return StrategyResult
-        signals = {}
-        for symbol, factor_value in factors.items():
-            signals[symbol] = StrategySignal(
-                symbol=symbol,
-                factor_value=factor_value,
-                timestamp=datetime.now(),
-                metadata={"custom_param": self.my_params}
-            )
-
-        return StrategyResult(
-            timestamp=datetime.now(),
-            signals=signals,
-            metadata={"strategy": "MyCustomStrategy"}
-        )
+# Mock indicator values for isolated unit tests
+mock_provider = MockIndicatorProvider({"BTCUSDT": -65.4, "ETHUSDT": -32.1})
+strategy = FactorStrategy(symbols=["BTCUSDT", "ETHUSDT"], indicator_provider=mock_provider)
+result = strategy.generate_signals(None, lookback_bars=100)  # No data needed
 ```
 
-### TradingSession Integration
+### Module Separation (Execution → Portfolio/Streaming/Market Data)
 
-`TradingSession` automatically creates a `BinanceMarketDataProvider` on first `run_iteration()` call:
+**What Changed:**
+- `tools.execution` split into focused modules with single responsibilities
+- **Portfolio tracking** → `tools.portfolio` (state management)
+- **Streaming** → `tools.streaming` (WebSocket monitoring)
+- **Price services** → `tools.market_data` (live prices, separate from historical)
+- **Execution** → `tools.execution` (pure order submission)
 
-```python
-from tools.execution import TradingSession
-
-# TradingSession handles data provider internally
-session = TradingSession(strategy, risk_constraints)
-metrics = session.run_iteration(executor, portfolio, guard, iteration)
-```
-
-### Testing with MockIndicatorProvider
-
-The new IndicatorProvider pattern makes testing factor strategies much simpler:
-
-```python
-from tools.indicators.provider import MockIndicatorProvider
-from tools.strategies import FactorStrategy
-
-# Test factor logic without any indicator computation
-indicator_provider = MockIndicatorProvider({
-    "BTCUSDT": -65.4,  # Negative inverted RSI (overbought)
-    "ETHUSDT": -32.1,  # Negative inverted RSI (oversold)
-})
-
-strategy = FactorStrategy(
-    symbols=["BTCUSDT", "ETHUSDT"],
-    indicator_provider=indicator_provider
-)
-
-# No data provider needed (mock ignores it)
-result = strategy.generate_signals(None, lookback_bars=100)
-
-# Verify factor logic
-assert result.signals["BTCUSDT"].factor_value == -65.4
-assert result.signals["ETHUSDT"].factor_value == -32.1
-```
-
-**Why this is better:**
-- No need to create mock OHLCV data
-- No indicator computation overhead in tests
-- Test factor logic in complete isolation
-- Fast, deterministic unit tests
-
-## Execution Module Refactoring (2025-11)
-
-### Overview
-
-The execution module has been refactored to separate distinct concerns that were previously conflated under one umbrella:
-
-1. **Portfolio Tracking** → Moved to `tools.portfolio` (top-level module)
-2. **Real-time Streaming** → Moved to `tools.streaming` (top-level module)
-3. **Live Price Fetching** → New `MarketPriceService` interface in `tools.market_data`
-4. **Order Execution** → Remains in `tools.execution` (pure execution only)
-
-### Key Changes
-
-**Before (OLD):**
-```python
-# Everything was under tools.execution
-from tools.execution import (
-    BinanceExecutor,
-    PortfolioManager,      # Portfolio tracking
-    ConnectionMonitor,     # Streaming health
-    TradingSession,
-    SafetyGuard
-)
-
-# TradingSession created data providers internally
-session = TradingSession(
-    strategy=strategy,
-    risk_constraints=risk_constraints
-)
-
-# Session fetched prices directly from executor
-metrics = session.run_iteration(executor, portfolio, guard, iteration)
-```
-
-**After (NEW):**
-```python
-# Modules are properly separated
-from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
-from tools.portfolio import PortfolioManager
-from tools.streaming import ConnectionMonitor
-from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
-
-# Initialize exchange and execution engine
-exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
-engine = ExecutionEngine(exchange)
-
-# Initialize separate data services
-historical_data = BinanceMarketDataProvider(exchange)
-price_service = BinanceMarketPriceService(exchange)
-
-# TradingSession receives data dependencies
-session = TradingSession(
-    strategy=strategy,
-    risk_constraints=risk_constraints,
-    historical_data_provider=historical_data,
-    price_service=price_service,
-    min_notional=10.0
-)
-
-# Session uses injected services
-metrics = session.run_iteration(engine, portfolio, guard, iteration, exchange=exchange)
-```
-
-### Module Boundaries
-
-**tools.portfolio** (Position State):
-- Tracks holdings across multiple symbols
-- Calculates realized/unrealized PnL
-- Records trade history to SQLite
-- Computes portfolio metrics (returns, Sharpe ratio)
-- **No execution logic**: Just state tracking
-
-**tools.streaming** (Real-time Data):
-- WebSocket connection monitoring (`ConnectionMonitor`)
-- Stream consumers (exchange-specific implementations)
-- Real-time trade and bar data
-- **Separate from historical data**: Different interfaces and use cases
-
-**tools.market_data** (Data Providers):
-- `MarketDataProvider`: Historical OHLCV data (for strategy signals)
-- `MarketPriceService`: Live ticker prices (for order execution)
-- **Clear separation**: Historical vs. live data have different interfaces
-
-**tools.execution** (Pure Execution):
-- `BinanceExchange`: Exchange API interface
-- `ExecutionEngine`: Order submission engine
-- `SafetyGuard`: Circuit breakers and risk controls
-- `TradingSession`: Pipeline orchestration
-- `OrderGenerator`: Convert weights to orders
-- **No data fetching, no portfolio tracking, no streaming**
-
-### Benefits
-
-1. **Single Responsibility**: Each module has one clear purpose
-2. **Testability**: Mock dependencies independently (no tight coupling)
-3. **Reusability**: Use `PortfolioManager` without execution, use streaming without trading
-4. **Clarity**: No confusion about what "execution" means (it's just order submission now)
-
-### Migration Guide
+**Why:**
+- **Single Responsibility**: Each module has one reason to change
+- **Testability**: Mock dependencies independently (no tight coupling)
+- **Reusability**: Use `PortfolioManager` without execution, streaming without trading
+- **Clarity**: "Execution" now means order submission only
 
 **Import Changes:**
 ```python
 # OLD
-from tools.execution import PortfolioManager
+from tools.execution import PortfolioManager, ConnectionMonitor
 
 # NEW
 from tools.portfolio import PortfolioManager
-```
-
-```python
-# OLD
-from tools.execution.safety import ConnectionMonitor
-
-# NEW
 from tools.streaming import ConnectionMonitor
 ```
 
-**TradingSession Constructor:**
+**TradingSession Now Requires Data Dependencies:**
 ```python
-# OLD
-session = TradingSession(
-    strategy=strategy,
-    risk_constraints=risk_constraints,
-    min_notional=10.0
-)
-# Data providers created internally on first run_iteration()
+# OLD: Data providers created internally
+session = TradingSession(strategy, risk_constraints)
 
-# NEW
-from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
-
+# NEW: Data providers injected
 historical_data = BinanceMarketDataProvider(exchange)
 price_service = BinanceMarketPriceService(exchange)
 
 session = TradingSession(
     strategy=strategy,
     risk_constraints=risk_constraints,
-    historical_data_provider=historical_data,
-    price_service=price_service,
-    min_notional=10.0
-)
-```
-
-**Complete Example (OLD vs NEW):**
-```python
-# ===== OLD =====
-from tools.execution import (
-    BinanceExecutor,
-    PortfolioManager,
-    SafetyGuard,
-    TradingSession
-)
-
-executor = BinanceExecutor(api_key=key, api_secret=secret, testnet=True)
-portfolio = PortfolioManager(initial_balance=1000, symbols=["BTCUSDT"])
-guard = SafetyGuard(initial_balance=1000, max_drawdown=0.20)
-
-session = TradingSession(strategy=strategy, risk_constraints=constraints)
-metrics = session.run_iteration(executor, portfolio, guard, iteration)
-
-# ===== NEW =====
-from tools.execution import BinanceExchange, ExecutionEngine, SafetyGuard, TradingSession
-from tools.portfolio import PortfolioManager
-from tools.market_data import BinanceMarketDataProvider, BinanceMarketPriceService
-
-exchange = BinanceExchange(api_key=key, api_secret=secret, testnet=True)
-engine = ExecutionEngine(exchange)
-portfolio = PortfolioManager(initial_balance=1000, symbols=["BTCUSDT"])
-guard = SafetyGuard(initial_balance=1000, max_drawdown=0.20)
-
-# Create data services
-historical_data = BinanceMarketDataProvider(exchange)
-price_service = BinanceMarketPriceService(exchange)
-
-session = TradingSession(
-    strategy=strategy,
-    risk_constraints=constraints,
     historical_data_provider=historical_data,
     price_service=price_service
 )
-metrics = session.run_iteration(engine, portfolio, guard, iteration, exchange=exchange)
 ```
 
-### Data Flow in Trading Loop
+### Backtest Refactoring (Dependency Injection)
 
+**What Changed:**
+- `Backtest` is now a pure orchestrator (composes components, doesn't create them)
+- All dependencies injected: `Pipeline`, `Scheduler`, `DataProvider`, `Executor`, `Validator`
+- **Vectorized mode**: 10-20x performance improvement via pre-computed price matrix
+
+**Why:**
+- **Testability**: Mock each component independently
+- **Flexibility**: Swap implementations (different schedulers, executors, validators)
+- **Composability**: Build custom backtests by combining components
+
+**Pattern:**
+```python
+pipeline = BacktestPipeline(strategy, portfolio_constructor, position_sizer, order_generator)
+scheduler = RebalanceScheduler(RebalanceFrequency.DAILY)
+data_provider = BacktestDataProvider(market_data)
+executor = SimulatedExecutor(cost_bps=10.0)
+
+backtest = Backtest(
+    pipeline=pipeline,
+    scheduler=scheduler,
+    data_provider=data_provider,
+    executor=executor,
+    initial_capital=100_000,
+    symbols=symbols
+)
 ```
-1. MarketPriceService.get_current_prices(symbols)
-   → Live ticker prices for portfolio valuation
-
-2. Strategy.generate_signals(MarketDataProvider, ...)
-   → Historical OHLCV from MarketDataProvider → Factor signals
-
-3. PortfolioConstructor.construct_portfolio(signals)
-   → Convert factors to weights
-
-4. PositionSizer.apply_constraints(weights, prices, capital)
-   → Apply risk constraints
-
-5. OrderGenerator.generate_orders(weights, portfolio, prices, capital)
-   → Create rebalancing orders
-
-6. ExecutionEngine.submit_order(order)
-   → Submit to exchange via BinanceExchange
-
-7. PortfolioManager.record_trade(...)
-   → Track position state
-```
-
-### Why Separate Historical from Live Prices?
-
-**Historical OHLCV** (`MarketDataProvider`):
-- Used by **strategies** to compute indicators and factors
-- Fetches multiple bars (e.g., 100 bars of 1h data)
-- Returns Polars DataFrame with OHLCV columns
-- Can come from API, Delta Lake, CSV, etc.
-
-**Live Ticker Prices** (`MarketPriceService`):
-- Used by **execution** to value portfolio and create orders
-- Fetches single current price per symbol
-- Returns `dict[str, float]`
-- Always real-time (no historical lookback)
-
-These are fundamentally different data needs with different interfaces.

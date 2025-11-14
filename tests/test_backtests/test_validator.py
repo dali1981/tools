@@ -234,6 +234,8 @@ class TestFilterTimestampsWithLookback:
             rebalance_timestamps=rebalance_timestamps,
             lookback_bars=50,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Assert: both timestamps pass
@@ -259,6 +261,8 @@ class TestFilterTimestampsWithLookback:
             rebalance_timestamps=rebalance_timestamps,
             lookback_bars=100,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Assert: all timestamps filtered out (none have enough lookback)
@@ -287,6 +291,8 @@ class TestFilterTimestampsWithLookback:
             rebalance_timestamps=rebalance_timestamps,
             lookback_bars=100,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Assert: filtered out because ETHUSDT doesn't have enough lookback
@@ -311,6 +317,8 @@ class TestFilterTimestampsWithLookback:
             rebalance_timestamps=rebalance_timestamps,
             lookback_bars=100,
             interval="1h",  # String instead of enum
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Assert: should work the same
@@ -335,6 +343,8 @@ class TestBacktestValidatorOrchestration:
             symbols=["BTCUSDT"],
             lookback_bars=50,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Rebalance timestamps with sufficient lookback
@@ -361,6 +371,8 @@ class TestBacktestValidatorOrchestration:
             symbols=["BTCUSDT"],
             lookback_bars=50,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Rebalance at timestamps[10], timestamps[50], timestamps[90], timestamps[150]
@@ -393,6 +405,8 @@ class TestBacktestValidatorOrchestration:
             symbols=["BTCUSDT"],
             lookback_bars=100,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Try to rebalance at timestamps[10]
@@ -415,6 +429,8 @@ class TestBacktestValidatorOrchestration:
             symbols=["BTCUSDT"],
             lookback_bars=50,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Assert
@@ -433,6 +449,8 @@ class TestBacktestValidatorOrchestration:
             symbols=["BTCUSDT"],
             lookback_bars=50,
             interval=DataInterval.MIN_5,
+            start_date=datetime(2025, 1, 1),
+            end_date=datetime(2025, 12, 31),
         )
 
         # Assert

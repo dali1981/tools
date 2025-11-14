@@ -72,13 +72,12 @@ def liquidate_all_positions(
     Liquidate all open positions tracked in PortfolioManager.
 
     Creates market sell orders for all positions with quantity > 0.
-    Records trades in PortfolioManager to update realized PnL.
 
     Args:
         portfolio: PortfolioManager tracking positions
         engine: ExecutionEngine for order submission
         price_service: MarketPriceService for current prices
-        update_prices: Whether to update portfolio prices before liquidation
+        update_prices: Whether to fetch current prices before liquidation
 
     Returns:
         Dict mapping symbol to ExecutionResult
@@ -91,10 +90,10 @@ def liquidate_all_positions(
     """
     results = {}
 
-    # Update portfolio with current prices
+    # Get current prices for logging
+    prices = {}
     if update_prices:
         prices = price_service.get_current_prices(portfolio.symbols)
-        portfolio.update_prices(prices)
 
     logger.info("="*70)
     logger.info("LIQUIDATING POSITIONS")
@@ -102,11 +101,11 @@ def liquidate_all_positions(
 
     # Liquidate each position
     for symbol in portfolio.symbols:
-        position = portfolio.get_position(symbol)
-        quantity = position["quantity"]
+        quantity = portfolio.get_position(symbol)
 
-        if quantity > 0:
-            logger.info(f"Liquidating {symbol}: {quantity} @ {position['current_price']}")
+        if quantity and quantity > 0:
+            price_info = f" @ ${prices.get(symbol, 0):.2f}" if prices else ""
+            logger.info(f"Liquidating {symbol}: {quantity}{price_info}")
 
             # Create market sell order
             order = MarketOrder(
@@ -121,14 +120,10 @@ def liquidate_all_positions(
                 results[symbol] = result
 
                 if result.is_filled:
-                    # Record trade in portfolio
-                    portfolio.record_trade(
-                        symbol=symbol,
-                        side="SELL",
-                        quantity=result.filled_quantity,
-                        price=result.average_price,
-                        commission=result.commission
-                    )
+                    # Update portfolio position
+                    portfolio.update_position(symbol, 0)  # Position now zero
+                    portfolio.cash += result.filled_quantity * result.average_price - result.commission
+
                     logger.info(
                         f"✓ {symbol} sold: {result.filled_quantity} @ "
                         f"${result.average_price:.2f} "

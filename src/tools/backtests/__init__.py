@@ -99,6 +99,13 @@ from tools.backtests.models import (
     GrossVsNetMetrics,
     VolumeMetrics,
 )
+from tools.backtests.analysis import (
+    # Time-based analysis
+    TimeOfDayAnalyzer,
+    CalendarAnalyzer,
+    CustomWindowAnalyzer,
+    AnalysisVisualizer,
+)
 
 __all__ = [
     # Backtest engine
@@ -118,6 +125,11 @@ __all__ = [
     "BacktestValidationError",
     # Performance analysis
     "PerformanceMetrics",
+    # Time-based analysis (NEW - Nov 2025)
+    "TimeOfDayAnalyzer",
+    "CalendarAnalyzer",
+    "CustomWindowAnalyzer",
+    "AnalysisVisualizer",
     # Result models
     "BacktestResult",
     "BacktestSummary",
