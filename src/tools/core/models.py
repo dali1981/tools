@@ -290,6 +290,57 @@ class RiskConstraints(BaseModel):
     target_volatility: float | None = None
     volatility_floor: float = 0.01
 
+    @classmethod
+    def for_volatility_targeting(
+        cls,
+        target_volatility: float,
+        allow_short: bool = True,
+        max_leverage: float = 1.0,
+        max_position_pct: float = 0.95,
+        min_position_value: float = 10.0,
+        volatility_floor: float = 0.01
+    ) -> "RiskConstraints":
+        """
+        Convenience factory for volatility-targeted risk constraints.
+
+        Creates RiskConstraints with volatility targeting enabled.
+        Useful for single-asset strategies that want risk-based position sizing.
+
+        Args:
+            target_volatility: Target volatility (annualized), e.g., 0.15 = 15%
+            allow_short: Whether to allow short positions (default: True)
+            max_leverage: Maximum gross leverage (default: 1.0)
+            max_position_pct: Maximum single position as % of portfolio (default: 0.95)
+            min_position_value: Minimum notional value per position (default: 10.0)
+            volatility_floor: Minimum volatility to prevent division by zero (default: 0.01)
+
+        Returns:
+            RiskConstraints with volatility targeting enabled
+
+        Example:
+            >>> # 15% target volatility, allow both long and short
+            >>> constraints = RiskConstraints.for_volatility_targeting(
+            ...     target_volatility=0.15,
+            ...     allow_short=True
+            ... )
+            >>>
+            >>> # 20% target volatility, long-only
+            >>> constraints = RiskConstraints.for_volatility_targeting(
+            ...     target_volatility=0.20,
+            ...     allow_short=False,
+            ...     max_leverage=2.0
+            ... )
+        """
+        return cls(
+            max_leverage=max_leverage,
+            max_position_pct=max_position_pct,
+            allow_short=allow_short,
+            min_position_value=min_position_value,
+            use_volatility_targeting=True,
+            target_volatility=target_volatility,
+            volatility_floor=volatility_floor
+        )
+
 
 # ============================================================================
 # Result Type for Error Handling

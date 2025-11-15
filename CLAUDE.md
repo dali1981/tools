@@ -541,3 +541,336 @@ backtest = Backtest(
     symbols=symbols
 )
 ```
+
+## Single-Asset Strategy Pattern (Nov 2025)
+
+### Overview
+
+The single-asset strategy pattern enables trading a single asset with dynamic allocation between cash and the asset. Unlike cross-sectional strategies that compare multiple assets, single-asset strategies make decisions based on time-series analysis of one asset.
+
+**Key Features:**
+- Dynamic cash/asset allocation (weight ∈ [-1, 1])
+- Custom signal-to-weight mapping functions  
+- Integrated volatility targeting
+- Support for long, short, and cash positions
+- Composable via ensemble patterns
+
+### Components
+
+**1. SingleAssetStrategy** (`tools/strategies/single_asset.py`)
+
+Generates signals for a single asset using an indicator and optional signal mapper.
+
+```python
+from tools.strategies.single_asset import SingleAssetStrategy
+from tools.indicators import RSI, SingleIndicatorProvider
+
+# Create indicator provider
+indicator = RSI(period=14, field='close')
+provider = SingleIndicatorProvider(indicator)
+
+# Define custom signal mapper (RSI contrarian)
+def rsi_contrarian(rsi_value):
+    # RSI > 70 (overbought) → short
+    # RSI < 30 (oversold) → long
+    return (50 - rsi_value) / 50
+
+# Create strategy
+strategy = SingleAssetStrategy(
+    symbol="BTCUSDT",
+    indicator_provider=provider,
+    signal_mapper=rsi_contrarian
+)
+
+# Generate signals
+result = strategy.generate_signals(data_provider, lookback_bars=100)
+```
+
+**2. SingleAssetWeightsCalculator** (`tools/factors/portfolio/single_asset_weights.py`)
+
+Converts single-asset signals to portfolio weights with built-in signal mappers.
+
+```python
+from tools.factors.portfolio.single_asset_weights import (
+    SingleAssetWeightsCalculator,
+    rsi_contrarian_mapper,
+    sigmoid_mapper,
+    threshold_mapper
+)
+
+# Option 1: Use built-in mapper
+calculator = SingleAssetWeightsCalculator(signal_mapper=rsi_contrarian_mapper)
+
+# Option 2: Custom lambda mapper
+calculator = SingleAssetWeightsCalculator(
+    signal_mapper=lambda x: np.clip(x / 100, -1, 1)
+)
+
+# Convert signals → weights
+weights = calculator.construct_portfolio(strategy_result)
+# weights.weights = {"BTCUSDT": 0.65}  # 65% long, 35% cash
+```
+
+**Built-in Signal Mappers:**
+- `identity_mapper`: Direct mapping (signal = weight)
+- `inverse_mapper`: 1/signal relationship (contrarian)
+- `rsi_contrarian_mapper`: RSI mean-reversion [0,100] → [-1,1]
+- `zscore_mapper`: Z-score normalization
+- `sigmoid_mapper`: Smooth S-curve transformation
+- `threshold_mapper`: Binary long/short/cash
+
+**3. MultiStrategyEnsemble** (`tools/strategies/ensemble.py`)
+
+Combines multiple strategies (single-asset or multi-asset) into unified portfolio.
+
+```python
+from tools.strategies.ensemble import MultiStrategyEnsemble, EnsembleMode
+
+# Create multiple single-asset strategies
+btc_strategy = SingleAssetStrategy("BTCUSDT", btc_indicator, btc_mapper)
+eth_strategy = SingleAssetStrategy("ETHUSDT", eth_indicator, eth_mapper)
+sol_strategy = SingleAssetStrategy("SOLUSDT", sol_indicator, sol_mapper)
+
+# Equal capital allocation (1/3 each)
+ensemble = MultiStrategyEnsemble(
+    strategies=[btc_strategy, eth_strategy, sol_strategy],
+    mode=EnsembleMode.EQUAL_CAPITAL
+)
+
+# Weighted allocation (custom percentages)
+ensemble = MultiStrategyEnsemble(
+    strategies=[btc_strategy, eth_strategy, sol_strategy],
+    mode=EnsembleMode.WEIGHTED_CAPITAL,
+    allocation_weights=[0.5, 0.3, 0.2]  # 50% BTC, 30% ETH, 20% SOL
+)
+
+# Signal aggregation (average overlapping signals)
+ensemble = MultiStrategyEnsemble(
+    strategies=[btc_strategy1, btc_strategy2, btc_strategy3],
+    mode=EnsembleMode.SIGNAL_AGGREGATION  # Average 3 BTC strategies
+)
+```
+
+**Ensemble Modes:**
+1. **EQUAL_CAPITAL**: Divide capital equally (1/N per strategy)
+2. **WEIGHTED_CAPITAL**: Custom allocation percentages
+3. **SEPARATE_ACCOUNTS**: Independent portfolios (analysis only)
+4. **SIGNAL_AGGREGATION**: Average signals for overlapping symbols
+
+### Volatility Targeting
+
+Single-asset strategies leverage existing volatility targeting infrastructure:
+
+```python
+from tools.core.models import RiskConstraints
+from tools.risk import PositionSizer, VolatilityEstimator, VolatilityMethod
+
+# 1. Estimate asset volatility
+estimator = VolatilityEstimator(window=20, annualization_factor=np.sqrt(365*24))
+vol_estimates = estimator.compute_historical(
+    prices_df, 
+    symbols=["BTCUSDT"],
+    method=VolatilityMethod.YANG_ZHANG
+)
+
+# 2. Create volatility-targeted constraints
+constraints = RiskConstraints.for_volatility_targeting(
+    target_volatility=0.15,  # 15% annualized
+    allow_short=True,
+    max_leverage=2.0
+)
+
+# 3. Apply volatility targeting
+sizer = PositionSizer(constraints)
+final_weights = sizer.apply_constraints(
+    weights, 
+    prices, 
+    capital, 
+    vol_estimates
+)
+
+# Formula: final_weight = raw_weight × (target_vol / asset_vol)
+# Example: 0.8 × (0.15 / 0.60) = 0.2 (scales down high-volatility asset)
+```
+
+### Complete Pipeline Example
+
+```python
+from tools.strategies.single_asset import SingleAssetStrategy
+from tools.factors.portfolio.single_asset_weights import (
+    SingleAssetWeightsCalculator,
+    rsi_contrarian_mapper
+)
+from tools.indicators import RSI, ScalarMultiply, SingleIndicatorProvider
+from tools.core.models import RiskConstraints
+from tools.risk import PositionSizer, VolatilityEstimator, VolatilityMethod
+from tools.market_data import BinanceMarketDataProvider
+
+# 1. Setup indicator (inverted RSI: lower = more bullish)
+indicator = ScalarMultiply(RSI(period=14, field='close'), -1.0)
+indicator_provider = SingleIndicatorProvider(indicator)
+
+# 2. Create strategy with signal mapper
+strategy = SingleAssetStrategy(
+    symbol="BTCUSDT",
+    indicator_provider=indicator_provider,
+    signal_mapper=rsi_contrarian_mapper
+)
+
+# 3. Generate signals
+data_provider = BinanceMarketDataProvider(exchange)
+result = strategy.generate_signals(data_provider, lookback_bars=100)
+
+# 4. Convert signals → weights
+weights_calc = SingleAssetWeightsCalculator()
+weights = weights_calc.construct_portfolio(result)
+
+# 5. Estimate volatility
+estimator = VolatilityEstimator(window=20, annualization_factor=np.sqrt(365*24))
+vol_estimates = estimator.compute_historical(
+    prices_df,
+    symbols=["BTCUSDT"],
+    method=VolatilityMethod.YANG_ZHANG
+)
+
+# 6. Apply volatility targeting
+constraints = RiskConstraints.for_volatility_targeting(target_volatility=0.20)
+sizer = PositionSizer(constraints)
+final_weights = sizer.apply_constraints(
+    weights,
+    prices={"BTCUSDT": 50000.0},
+    capital=100_000,
+    vol_estimates=vol_estimates
+)
+
+# 7. Generate and submit orders
+from tools.execution import OrderGenerator, ExecutionEngine
+order_generator = OrderGenerator()
+orders = order_generator.generate_orders(final_weights, portfolio, prices)
+
+engine = ExecutionEngine(exchange)
+for order in orders:
+    result = engine.submit_order(order)
+```
+
+### Signal Mapper Best Practices
+
+**1. Use Built-in Mappers When Possible**
+```python
+# Good: Leverage tested implementations
+from tools.factors.portfolio.single_asset_weights import rsi_contrarian_mapper
+calculator = SingleAssetWeightsCalculator(signal_mapper=rsi_contrarian_mapper)
+
+# Avoid: Re-implementing standard patterns
+def my_rsi_mapper(rsi):  # Don't do this if rsi_contrarian_mapper exists
+    return (50 - rsi) / 50
+```
+
+**2. Keep Mappers Pure (Stateless)**
+```python
+# Good: Pure function
+def zscore_mapper(signal, mean=0.0, std=1.0):
+    return (signal - mean) / std if std > 0 else 0.0
+
+# Bad: Stateful mapper
+class StatefulMapper:
+    def __init__(self):
+        self.history = []
+    def __call__(self, signal):
+        self.history.append(signal)  # State mutation
+        return np.mean(self.history)
+```
+
+**3. Handle Edge Cases**
+```python
+# Good: Robust to edge cases
+def safe_inverse(signal, min_threshold=0.01):
+    if abs(signal) < min_threshold:
+        return 0.0  # Avoid division by zero
+    return np.clip(1.0 / signal, -1.0, 1.0)
+
+# Bad: No edge case handling
+def unsafe_inverse(signal):
+    return 1.0 / signal  # Crashes on signal=0
+```
+
+**4. Document Weight Semantics**
+```python
+def momentum_mapper(signal):
+    """
+    Maps momentum signal to portfolio weight.
+    
+    Semantics:
+    - signal > 0.5 → full long (1.0)
+    - signal < -0.5 → full short (-1.0)
+    - otherwise → proportional allocation
+    
+    Returns:
+        Weight in [-1, 1] where:
+        - 1.0 = 100% long, 0% cash
+        - 0.0 = 0% position, 100% cash
+        - -1.0 = 100% short, 200% cash (leveraged short)
+    """
+    return np.clip(signal * 2, -1.0, 1.0)
+```
+
+### Testing Single-Asset Strategies
+
+```python
+from tools.strategies.single_asset import SingleAssetStrategy
+from tools.indicators.provider import MockIndicatorProvider
+from tools.market_data import MockLiveMarketDataProvider
+
+# Mock indicator values for isolated testing
+mock_indicator = MockIndicatorProvider({"BTCUSDT": 65.4})
+
+# Create strategy with test mapper
+strategy = SingleAssetStrategy(
+    symbol="BTCUSDT",
+    indicator_provider=mock_indicator,
+    signal_mapper=lambda x: (50 - x) / 50  # RSI contrarian
+)
+
+# Mock data provider
+import polars as pl
+from datetime import datetime
+
+mock_data = pl.DataFrame({
+    "symbol": ["BTCUSDT"] * 1000,
+    "timestamp": pl.datetime_range(datetime(2024, 1, 1), datetime(2024, 12, 31), "1h", eager=True)[:1000],
+    "open": [50000.0] * 1000,
+    "high": [51000.0] * 1000,
+    "low": [49000.0] * 1000,
+    "close": [50500.0] * 1000,
+    "volume": [1000.0] * 1000,
+})
+data_provider = MockLiveMarketDataProvider({"BTCUSDT": mock_data})
+
+# Test signal generation
+result = strategy.generate_signals(data_provider, lookback_bars=100)
+assert "BTCUSDT" in result.signals
+assert abs(result.signals["BTCUSDT"].factor_value - (-0.308)) < 1e-2  # (50-65.4)/50
+```
+
+### Architecture Compliance
+
+**Separation of Concerns:**
+- **Strategy**: Generates signals (NOT weights, NOT risk-adjusted)
+- **WeightsCalculator**: Applies signal mapper (NOT volatility targeting)
+- **PositionSizer**: Applies volatility targeting (NOT signal logic)
+
+**Dependency Injection:**
+- `IndicatorProvider` injected into strategy
+- `signal_mapper` injected into weights calculator
+- All components mockable for testing
+
+**Type Safety:**
+- Pydantic models throughout (`StrategyResult`, `PortfolioWeights`)
+- Enums for ensemble modes (`EnsembleMode`)
+- Callable type hints for mappers
+
+**Backwards Compatibility:**
+- No changes to existing multi-asset strategies
+- Existing `PositionSizer` works for both single-asset and multi-asset
+- Ensemble can mix single-asset and multi-asset strategies
+
