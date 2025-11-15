@@ -16,6 +16,7 @@ from tools.strategies.base import Strategy
 from tools.factors.portfolio.constructor import PortfolioConstructor
 from tools.risk.position_sizer import PositionSizer
 from tools.risk.volatility_estimator import VolatilityEstimates
+from tools.risk.rebalance_filter import RebalanceFilter
 from tools.core.models import RiskConstraints, RebalanceFrequency, DataInterval
 from tools.execution.core.order_generator import OrderGenerator
 from tools.portfolio import PortfolioManager
@@ -139,6 +140,7 @@ class Backtest:
         symbols: List[str],
         validator: Optional[BacktestValidator] = None,
         volatility_estimates: Optional[VolatilityEstimates] = None,
+        rebalance_filter: Optional[RebalanceFilter] = None,
     ):
         """
         Initialize backtest with dependency injection.
@@ -154,6 +156,7 @@ class Backtest:
             symbols: List of symbols to trade
             validator: Data validator (optional, created in run() if None)
             volatility_estimates: Pre-computed volatility estimates (optional, for risk management)
+            rebalance_filter: Optional filter to reduce rebalancing frequency based on thresholds
         """
         self.pipeline = pipeline
         self.scheduler = scheduler
@@ -163,11 +166,13 @@ class Backtest:
         self.initial_capital = initial_capital
         self.symbols = symbols
         self.volatility_estimates = volatility_estimates
+        self.rebalance_filter = rebalance_filter
 
         logger.info(
             f"Initialized Backtest (dependency injection) "
             f"(capital=${initial_capital:,.0f}, freq={scheduler.frequency.value}, "
-            f"symbols={len(symbols)}, volatility_targeting={volatility_estimates is not None})"
+            f"symbols={len(symbols)}, volatility_targeting={volatility_estimates is not None}, "
+            f"rebalance_filter={rebalance_filter is not None})"
         )
 
     def run(
@@ -479,6 +484,39 @@ class Backtest:
             volatility_estimates=self.volatility_estimates,
         )
         logger.info(f"✓ Constraints applied")
+
+        # Apply rebalance filter (optional, reduces turnover)
+        if self.rebalance_filter:
+            logger.info("Phase 3.5: Applying rebalance filter (vectorized with executed weight tracking)...")
+
+            # Pass all target weights and empty executed weights
+            # Filter handles the logic internally (more efficient than iterating here)
+            executed_weights_df = pl.DataFrame({
+                "timestamp": [],
+                "symbol": [],
+                "weight": [],
+            }).cast({"timestamp": pl.Datetime("ms"), "symbol": pl.Utf8, "weight": pl.Float64})
+
+            filtered_timestamps = self.rebalance_filter.filter_rebalances_vectorized(
+                target_weights_df=constrained_weights_df,
+                executed_weights_df=executed_weights_df,
+                candidate_timestamps=rebalance_timestamps,
+            )
+
+            # Filter weights to only filtered timestamps
+            if filtered_timestamps:
+                filtered_ts_series = pl.Series(filtered_timestamps).cast(pl.Datetime("ms"))
+                constrained_weights_df = constrained_weights_df.filter(
+                    pl.col("timestamp").is_in(filtered_ts_series)
+                )
+
+            logger.info(
+                f"✓ Rebalance filter reduced timestamps: "
+                f"{len(filtered_timestamps)}/{len(rebalance_timestamps)} "
+                f"({100 * len(filtered_timestamps) / len(rebalance_timestamps):.1f}%)"
+            )
+        else:
+            filtered_timestamps = rebalance_timestamps
 
         # ====================================================================
         # PHASE 4: PURE VECTORIZED EXECUTION (NO TIMESTAMP LOOP)

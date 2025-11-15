@@ -6,10 +6,22 @@ from .volatility_estimator import (
     VolatilityEstimates,
     VolatilityMethod,
 )
+from .rebalance_filter import (
+    RebalanceFilter,
+    PortfolioDeviationFilter,
+    InstrumentDeviationFilter,
+    MinIntervalFilter,
+    CompositeFilter,
+)
 
 __all__ = [
     "PositionSizer",
     "VolatilityEstimator",
     "VolatilityEstimates",
     "VolatilityMethod",
+    "RebalanceFilter",
+    "PortfolioDeviationFilter",
+    "InstrumentDeviationFilter",
+    "MinIntervalFilter",
+    "CompositeFilter",
 ]
