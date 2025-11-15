@@ -270,11 +270,25 @@ class RiskConstraints(BaseModel):
     Risk constraints to apply to portfolio weights.
 
     Used by risk module to constrain positions.
+
+    Attributes:
+        max_leverage: Maximum gross leverage (sum of absolute weights)
+        max_position_pct: Maximum single position size as fraction of total
+        allow_short: Whether to allow short positions
+        min_position_value: Minimum notional value per position (in quote currency)
+        use_volatility_targeting: Enable volatility-based position sizing
+        target_volatility: Target volatility per position (annualized, e.g., 0.15 = 15%)
+        volatility_floor: Minimum volatility to prevent division by zero
     """
     max_leverage: float = 1.0
     max_position_pct: float = 0.95
     allow_short: bool = False
     min_position_value: float = 10.0
+
+    # Volatility targeting parameters
+    use_volatility_targeting: bool = False
+    target_volatility: float | None = None
+    volatility_floor: float = 0.01
 
 
 # ============================================================================

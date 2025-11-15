@@ -20,14 +20,14 @@ if TYPE_CHECKING:
     from tools.execution.engines import ExecutionEngine
     from tools.portfolio import PortfolioManager
     from tools.execution.safety.circuit_breaker import SafetyGuard
-    from tools.market_data import MarketDataProvider, MarketPriceService
+    from tools.market_data import LiveMarketDataProvider, MarketPriceService
 
 logger = logging.getLogger(__name__)
 
 
 class TradingSession:
     """
-    Orchestrates the complete trading pipeline.
+    Orchestrates the complete trading pipeline for live trading.
 
     Flow:
     1. Strategy generates factor signals
@@ -39,10 +39,16 @@ class TradingSession:
 
     This replaces the bloated run_iteration() function (~200 lines → ~30 lines).
 
+    UPDATED: Now uses LiveMarketDataProvider for historical data (fetches recent bars).
+
     Example:
+        >>> from tools.market_data import BinanceMarketDataProvider
+        >>> historical_data = BinanceMarketDataProvider(exchange)
         >>> session = TradingSession(
         ...     strategy=strategy,
         ...     risk_constraints=RiskConstraints(max_leverage=1.0, allow_short=False),
+        ...     historical_data_provider=historical_data,
+        ...     price_service=price_service,
         ... )
         >>> metrics = session.run_iteration(
         ...     executor=executor,
@@ -55,7 +61,7 @@ class TradingSession:
         self,
         strategy: FactorStrategy,
         risk_constraints: RiskConstraints,
-        historical_data_provider: 'MarketDataProvider',
+        historical_data_provider: 'LiveMarketDataProvider',
         price_service: 'MarketPriceService',
         min_notional: float = 10.0,
     ):
@@ -65,9 +71,13 @@ class TradingSession:
         Args:
             strategy: Strategy for generating signals
             risk_constraints: Risk constraints to apply
-            historical_data_provider: Provider for historical OHLCV data
+            historical_data_provider: LiveMarketDataProvider for fetching recent bars
+                                     (used for indicator computation)
             price_service: Service for fetching live ticker prices
             min_notional: Minimum order value
+
+        CHANGED: historical_data_provider now typed as LiveMarketDataProvider.
+        This ensures live trading uses live data sources.
         """
         self.strategy = strategy
         self.portfolio_constructor = PortfolioConstructor()

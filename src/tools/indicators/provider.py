@@ -31,14 +31,14 @@ Example:
 """
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Union
 import polars as pl
 import pandas as pd
 
 from tools.indicators import Indicator, IndicatorExecutor
 
 if TYPE_CHECKING:
-    from tools.market_data import MarketDataProvider
+    from tools.market_data import LiveMarketDataProvider, HistoricalMarketDataProvider
 
 
 class IndicatorProvider(ABC):
@@ -51,13 +51,16 @@ class IndicatorProvider(ABC):
     - Flexibility: Swap computation implementations (single, batch, cached, remote)
 
     Follows the Provider pattern used in MarketDataProvider.
+
+    UPDATED: Now accepts Union[LiveMarketDataProvider, HistoricalMarketDataProvider]
+    to support both live trading and backtesting.
     """
 
     @abstractmethod
     def get_values(
         self,
         symbols: list[str],
-        data_provider: 'MarketDataProvider',
+        data_provider: Union['LiveMarketDataProvider', 'HistoricalMarketDataProvider'],
         lookback_bars: int = 100,
         interval: str = "1h",
     ) -> dict[str, float]:
@@ -66,7 +69,8 @@ class IndicatorProvider(ABC):
 
         Args:
             symbols: List of symbols to compute for
-            data_provider: Source of historical OHLCV data
+            data_provider: Either Live or Historical market data provider
+                          Both support get_ohlcv_multi() for fetching data
             lookback_bars: Bars of history to fetch for indicator computation
             interval: Timeframe (e.g., "1h", "4h", "1d")
 

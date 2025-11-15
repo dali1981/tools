@@ -5,12 +5,14 @@ Helpers for data validation, symbol filtering, pre-backtest checks, and datetime
 """
 
 import logging
-from typing import List, Tuple, Union, Set
+from typing import List, Tuple, Union, Set, TYPE_CHECKING
 from datetime import datetime, timedelta
 import polars as pl
 
-from tools.market_data import MarketDataProvider
 from tools.core.models import DataInterval
+
+if TYPE_CHECKING:
+    from tools.market_data import HistoricalMarketDataProvider
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +58,7 @@ def convert_datetimes_to_polars_series(
 
 
 def validate_symbols(
-    data_provider: MarketDataProvider,
+    data_provider: "HistoricalMarketDataProvider",
     symbols: List[str],
     start_date: datetime,
     end_date: datetime,

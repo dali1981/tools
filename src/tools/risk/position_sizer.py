@@ -2,12 +2,14 @@
 Position sizing with risk constraints.
 
 Applies leverage limits, short filtering, and position caps to portfolio weights.
+Optionally applies volatility targeting for risk-adjusted position sizing.
 """
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Optional
 import polars as pl
 
 from tools.core.models import PortfolioWeights, RiskConstraints
+from tools.risk.volatility_estimator import VolatilityEstimates
 
 
 class PositionSizer:
@@ -15,10 +17,11 @@ class PositionSizer:
     Apply risk constraints to portfolio weights.
 
     Responsibilities:
-    1. Filter shorts if not allowed (spot trading)
-    2. Cap individual position sizes
-    3. Scale weights to respect max_leverage constraint
-    4. Validate minimum position values
+    1. (Optional) Apply volatility targeting for risk-adjusted sizing
+    2. Filter shorts if not allowed (spot trading)
+    3. Cap individual position sizes
+    4. Scale weights to respect max_leverage constraint
+    5. Validate minimum position values
 
     This is NOT the strategy's responsibility.
     This is NOT the factors module's responsibility.
@@ -29,9 +32,13 @@ class PositionSizer:
         ...     max_leverage=1.0,
         ...     allow_short=False,
         ...     max_position_pct=0.95,
+        ...     use_volatility_targeting=True,
+        ...     target_volatility=0.15,
         ... )
         >>> sizer = PositionSizer(constraints)
-        >>> constrained = sizer.apply_constraints(weights, prices, total_capital)
+        >>> constrained = sizer.apply_constraints(
+        ...     weights, prices, total_capital, volatility_estimates
+        ... )
     """
 
     def __init__(self, constraints: RiskConstraints):
@@ -39,7 +46,7 @@ class PositionSizer:
         Initialize position sizer.
 
         Args:
-            constraints: Risk constraints to apply
+            constraints: Risk constraints to apply (including volatility targeting)
         """
         self.constraints = constraints
 
@@ -48,11 +55,13 @@ class PositionSizer:
         weights: PortfolioWeights,
         prices: Dict[str, float],
         total_capital: float,
+        volatility_estimates: Optional[VolatilityEstimates] = None,
     ) -> PortfolioWeights:
         """
         Apply risk constraints to portfolio weights.
 
         Process:
+        0. (Optional) Apply volatility targeting
         1. Filter shorts if not allowed
         2. Cap individual positions
         3. Scale to max_leverage
@@ -62,6 +71,7 @@ class PositionSizer:
             weights: Unconstrained portfolio weights
             prices: Current market prices for each symbol
             total_capital: Total portfolio capital (for position sizing)
+            volatility_estimates: Pre-computed volatility estimates (optional)
 
         Returns:
             Constrained PortfolioWeights
@@ -80,6 +90,14 @@ class PositionSizer:
                 ETHUSDT: 0.0
         """
         constrained_weights = dict(weights.weights)
+
+        # Step 0: Apply volatility targeting (if enabled)
+        if self.constraints.use_volatility_targeting and volatility_estimates is not None:
+            constrained_weights = self._apply_volatility_targeting(
+                constrained_weights,
+                weights.timestamp,
+                volatility_estimates
+            )
 
         # Step 1: Filter shorts if not allowed
         if not self.constraints.allow_short:
@@ -148,6 +166,7 @@ class PositionSizer:
         weights_df: pl.DataFrame,
         prices_df: pl.DataFrame,
         total_capital: float,
+        volatility_estimates: Optional[VolatilityEstimates] = None,
     ) -> pl.DataFrame:
         """
         Apply risk constraints to ALL weights at once using table operations.
@@ -158,11 +177,13 @@ class PositionSizer:
             weights_df: DataFrame with columns (timestamp, symbol, weight)
             prices_df: DataFrame with columns (timestamp, symbol, close) - price matrix
             total_capital: Total portfolio capital
+            volatility_estimates: Pre-computed volatility estimates (optional)
 
         Returns:
             DataFrame with columns (timestamp, symbol, weight) - constrained weights
 
         Process (all vectorized):
+        0. (Optional) Apply volatility targeting
         1. Filter shorts if not allowed (WHERE clause)
         2. Cap individual positions (CLIP operation)
         3. Scale to max_leverage (group_by timestamp, normalize)
@@ -182,6 +203,13 @@ class PositionSizer:
             on=["timestamp", "symbol"],
             how="left"
         )
+
+        # Step 0: Apply volatility targeting (if enabled)
+        if self.constraints.use_volatility_targeting and volatility_estimates is not None:
+            constrained_df = self._apply_volatility_targeting_vectorized(
+                constrained_df,
+                volatility_estimates
+            )
 
         # Step 1: Filter shorts if not allowed (vectorized WHERE)
         if not self.constraints.allow_short:
@@ -236,3 +264,116 @@ class PositionSizer:
 
         # Return final weights (drop intermediate columns)
         return constrained_df.select(["timestamp", "symbol", "weight"])
+
+    def _apply_volatility_targeting(
+        self,
+        weights: Dict[str, float],
+        timestamp: datetime,
+        volatility_estimates: VolatilityEstimates,
+    ) -> Dict[str, float]:
+        """
+        Apply volatility targeting to position weights.
+
+        Scales each position weight by (target_vol / asset_vol) to achieve
+        equal risk contribution across positions.
+
+        Formula:
+            adjusted_weight = original_weight * (target_volatility / asset_volatility)
+
+        Args:
+            weights: Original portfolio weights
+            timestamp: Current timestamp for volatility lookup
+            volatility_estimates: Pre-computed volatility estimates
+
+        Returns:
+            Volatility-adjusted weights
+
+        Example:
+            Original weights: BTCUSDT=0.5, ETHUSDT=0.5
+            Volatilities: BTCUSDT=0.6 (60%), ETHUSDT=0.3 (30%)
+            Target: 0.15 (15%)
+
+            Adjusted weights:
+                BTCUSDT: 0.5 * (0.15 / 0.6) = 0.125 (lower weight, higher vol)
+                ETHUSDT: 0.5 * (0.15 / 0.3) = 0.25 (higher weight, lower vol)
+        """
+        if self.constraints.target_volatility is None:
+            raise ValueError("target_volatility must be set when use_volatility_targeting=True")
+
+        target_vol = self.constraints.target_volatility
+        vol_floor = self.constraints.volatility_floor
+
+        # Convert datetime to numpy datetime64 for lookup
+        import numpy as np
+        ts_np = np.datetime64(timestamp)
+
+        adjusted_weights = {}
+        for symbol, weight in weights.items():
+            if weight == 0:
+                adjusted_weights[symbol] = 0.0
+                continue
+
+            # Get volatility estimate for this symbol at this timestamp
+            asset_vol = volatility_estimates.get_at(ts_np, symbol)
+
+            if asset_vol is None:
+                # No volatility estimate available, keep original weight
+                adjusted_weights[symbol] = weight
+                continue
+
+            # Apply floor to prevent division by very small numbers
+            asset_vol = max(asset_vol, vol_floor)
+
+            # Scale weight by target_vol / asset_vol
+            vol_scale = target_vol / asset_vol
+            adjusted_weights[symbol] = weight * vol_scale
+
+        return adjusted_weights
+
+    def _apply_volatility_targeting_vectorized(
+        self,
+        weights_df: pl.DataFrame,
+        volatility_estimates: VolatilityEstimates,
+    ) -> pl.DataFrame:
+        """
+        Apply volatility targeting to all weights using vectorized operations.
+
+        Joins weights with pre-computed volatility estimates and scales each
+        weight by (target_vol / asset_vol).
+
+        Args:
+            weights_df: DataFrame with columns [timestamp, symbol, weight, ...]
+            volatility_estimates: Pre-computed volatility estimates
+
+        Returns:
+            DataFrame with volatility-adjusted weights
+        """
+        if self.constraints.target_volatility is None:
+            raise ValueError("target_volatility must be set when use_volatility_targeting=True")
+
+        target_vol = self.constraints.target_volatility
+        vol_floor = self.constraints.volatility_floor
+
+        # Join with volatility estimates
+        vol_df = volatility_estimates.estimates_df.with_columns([
+            pl.col("timestamp").cast(pl.Datetime("ms"))
+        ]).select(["timestamp", "symbol", "volatility"])
+
+        adjusted_df = weights_df.join(
+            vol_df,
+            on=["timestamp", "symbol"],
+            how="left"
+        )
+
+        # Apply volatility targeting: weight * (target_vol / asset_vol)
+        # Apply floor to volatility to prevent division by very small numbers
+        adjusted_df = adjusted_df.with_columns([
+            pl.when(pl.col("volatility").is_not_null())
+              .then(
+                  pl.col("weight") * target_vol / pl.col("volatility").clip(lower_bound=vol_floor)
+              )
+              .otherwise(pl.col("weight"))  # Keep original if no volatility estimate
+              .alias("weight")
+        ])
+
+        return adjusted_df

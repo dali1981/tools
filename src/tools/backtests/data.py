@@ -1,7 +1,7 @@
 """
 Data provider for backtesting.
 
-Wraps MarketDataProvider to provide backtest-specific data operations:
+Wraps HistoricalMarketDataProvider to provide backtest-specific data operations:
 - Multi-symbol OHLCV fetching
 - Price matrix preparation (for vectorized execution)
 - Point-in-time price extraction
@@ -14,7 +14,7 @@ from typing import List, Dict, Optional
 from datetime import datetime
 import polars as pl
 
-from tools.market_data import MarketDataProvider
+from tools.market_data import HistoricalMarketDataProvider
 
 logger = logging.getLogger(__name__)
 
@@ -23,33 +23,44 @@ class BacktestDataProvider:
     """
     Provides historical OHLCV data for backtests.
 
-    Wraps a MarketDataProvider and adds backtest-specific operations
+    Wraps a HistoricalMarketDataProvider and adds backtest-specific operations
     like multi-symbol fetching and price matrix preparation.
+
+    UPDATED: Now requires HistoricalMarketDataProvider (date-range based).
+    This enforces type safety: backtests must use historical data sources.
 
     Single Responsibility: Data fetching and transformation for backtests.
 
     Example:
-        >>> from tools.market_data import BinanceMarketDataProvider
-        >>> from tools.execution import BinanceExchange
+        >>> from datetime import datetime
+        >>> from tools.market_data import DeltaLakeMarketDataProvider
+        >>> from tools.backtests import BacktestDataProvider
         >>>
-        >>> exchange = BinanceExchange(testnet=True)
-        >>> market_data = BinanceMarketDataProvider(exchange)
+        >>> market_data = DeltaLakeMarketDataProvider(
+        ...     table_path="s3://binance-data/warehouse/liquid_100_5m",
+        ...     endpoint_url="http://localhost:9000",
+        ...     access_key="minioadmin",
+        ...     secret_key="minioadmin"
+        ... )
         >>> provider = BacktestDataProvider(market_data)
         >>>
         >>> df = provider.fetch_ohlcv_multi(
         ...     symbols=["BTCUSDT", "ETHUSDT"],
         ...     start_date=datetime(2024, 1, 1),
         ...     end_date=datetime(2024, 12, 31),
-        ...     interval='1h'
+        ...     interval='5m'
         ... )
     """
 
-    def __init__(self, data_provider: MarketDataProvider):
+    def __init__(self, data_provider: HistoricalMarketDataProvider):
         """
         Initialize backtest data provider.
 
         Args:
-            data_provider: Market data provider for fetching OHLCV
+            data_provider: HistoricalMarketDataProvider for fetching OHLCV with date ranges
+
+        CHANGED: Now requires HistoricalMarketDataProvider instead of generic MarketDataProvider.
+        This prevents accidentally using LiveMarketDataProvider in backtests.
         """
         self.data_provider = data_provider
 
@@ -85,62 +96,34 @@ class BacktestDataProvider:
             f"{start_date.date()} → {end_date.date()} ({interval})"
         )
 
-        # Calculate required bars for date range
-        days = (end_date - start_date).days + 1
-        interval_bars_per_day = {
-            "1m": 1440,
-            "5m": 288,
-            "15m": 96,
-            "1h": 24,
-            "4h": 6,
-            "1d": 1,
-        }
-        bars_per_day = interval_bars_per_day.get(interval.lower(), 24)
-        limit = max(days * bars_per_day, 1000)  # At least 1000 bars
-
-        dfs = []
-
-        for symbol in symbols:
-            try:
-                df = self.data_provider.get_ohlcv(
-                    symbol=symbol,
-                    interval=interval,
-                    limit=limit,
-                )
-
-                if df is not None and not df.is_empty():
-                    # Filter by date range
-                    df = df.filter(
-                        (pl.col("timestamp") >= start_date)
-                        & (pl.col("timestamp") <= end_date)
-                    )
-
-                    # Ensure symbol column exists
-                    if "symbol" not in df.columns:
-                        df = df.with_columns(pl.lit(symbol).alias("symbol"))
-
-                    if not df.is_empty():
-                        dfs.append(df)
-                        logger.debug(f"✓ {symbol}: {len(df)} bars")
-
-            except Exception as e:
-                logger.error(f"Failed to fetch data for {symbol}: {e}")
-
-        if not dfs:
-            raise ValueError(
-                f"No data available for symbols={symbols}, "
-                f"interval={interval}, dates={start_date} to {end_date}"
+        # CHANGED: Call provider directly with date ranges (no limit calculation needed)
+        # HistoricalMarketDataProvider handles date filtering internally
+        try:
+            prices_df = self.data_provider.get_ohlcv_multi(
+                symbols=symbols,
+                start_date=start_date,
+                end_date=end_date,
+                interval=interval,
             )
 
-        # Combine all symbols
-        prices_df = pl.concat(dfs, how="vertical")
+            if prices_df.is_empty():
+                raise ValueError(
+                    f"No data available for symbols={symbols}, "
+                    f"interval={interval}, dates={start_date} to {end_date}"
+                )
 
-        logger.info(
-            f"Fetched {len(prices_df)} bars across {len(symbols)} symbols "
-            f"({prices_df['timestamp'].n_unique()} unique timestamps)"
-        )
+            logger.info(
+                f"Fetched {len(prices_df)} bars across {len(symbols)} symbols "
+                f"({prices_df['timestamp'].n_unique()} unique timestamps)"
+            )
 
-        return prices_df
+            return prices_df
+
+        except Exception as e:
+            logger.error(
+                f"Failed to fetch data for symbols={symbols}: {e}"
+            )
+            raise
 
     def get_price_matrix(
         self,

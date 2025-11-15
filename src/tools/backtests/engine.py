@@ -15,6 +15,7 @@ import polars as pl
 from tools.strategies.base import Strategy
 from tools.factors.portfolio.constructor import PortfolioConstructor
 from tools.risk.position_sizer import PositionSizer
+from tools.risk.volatility_estimator import VolatilityEstimates
 from tools.core.models import RiskConstraints, RebalanceFrequency, DataInterval
 from tools.execution.core.order_generator import OrderGenerator
 from tools.portfolio import PortfolioManager
@@ -27,7 +28,6 @@ from tools.backtests.validation import BacktestValidator, BacktestValidationErro
 from tools.backtests.data import BacktestDataProvider
 from tools.backtests.scheduler import RebalanceScheduler
 from tools.backtests.pipeline import BacktestPipeline
-from tools.market_data import MarketDataProvider
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +138,7 @@ class Backtest:
         initial_capital: float,
         symbols: List[str],
         validator: Optional[BacktestValidator] = None,
+        volatility_estimates: Optional[VolatilityEstimates] = None,
     ):
         """
         Initialize backtest with dependency injection.
@@ -152,6 +153,7 @@ class Backtest:
             initial_capital: Starting capital (USD)
             symbols: List of symbols to trade
             validator: Data validator (optional, created in run() if None)
+            volatility_estimates: Pre-computed volatility estimates (optional, for risk management)
         """
         self.pipeline = pipeline
         self.scheduler = scheduler
@@ -160,11 +162,12 @@ class Backtest:
         self.validator = validator
         self.initial_capital = initial_capital
         self.symbols = symbols
+        self.volatility_estimates = volatility_estimates
 
         logger.info(
             f"Initialized Backtest (dependency injection) "
             f"(capital=${initial_capital:,.0f}, freq={scheduler.frequency.value}, "
-            f"symbols={len(symbols)})"
+            f"symbols={len(symbols)}, volatility_targeting={volatility_estimates is not None})"
         )
 
     def run(
@@ -353,6 +356,7 @@ class Backtest:
                     data_provider=self.data_provider.data_provider,
                     interval=interval,
                     lookback_bars=lookback_bars,
+                    volatility_estimates=self.volatility_estimates,
                 )
 
                 # Execute orders (delegate to SimulatedExecutor)
@@ -472,6 +476,7 @@ class Backtest:
             weights_df=weights_df,
             prices_df=prices_df,
             total_capital=self.initial_capital,
+            volatility_estimates=self.volatility_estimates,
         )
         logger.info(f"✓ Constraints applied")
 

@@ -11,16 +11,19 @@ Single Responsibility: Execute trading pipeline for one rebalancing event.
 """
 
 import logging
-from typing import List, Dict, Union, Optional, Any
+from typing import List, Dict, Union, Optional, Any, TYPE_CHECKING
 from datetime import datetime
 
 from tools.strategies.base import Strategy
 from tools.factors.portfolio.constructor import PortfolioConstructor
 from tools.risk.position_sizer import PositionSizer
+from tools.risk.volatility_estimator import VolatilityEstimates
 from tools.execution.core.order_generator import OrderGenerator
 from tools.portfolio import PortfolioManager
-from tools.market_data import MarketDataProvider
 from tools.core.models import Order
+
+if TYPE_CHECKING:
+    from tools.market_data import LiveMarketDataProvider, HistoricalMarketDataProvider
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +90,15 @@ class BacktestPipeline:
         timestamp: datetime,
         portfolio: PortfolioManager,
         prices: Dict[str, float],
-        data_provider: MarketDataProvider,
+        data_provider: Union["LiveMarketDataProvider", "HistoricalMarketDataProvider"],
         interval: str,
         lookback_bars: int,
         # Options-specific parameters (optional)
         option_prices: Optional[Dict[str, float]] = None,
         option_greeks: Optional[Dict[str, "Greeks"]] = None,
         option_chain_provider: Optional[Any] = None,
+        # Risk management parameters
+        volatility_estimates: Optional[VolatilityEstimates] = None,
     ) -> Union[List[Order], List["Signal"]]:
         """
         Execute trading pipeline at a single timestamp.
@@ -120,6 +125,7 @@ class BacktestPipeline:
             option_prices: Current option prices (for options strategies)
             option_greeks: Current Greeks (for options strategies)
             option_chain_provider: Option chain provider (for options strategies)
+            volatility_estimates: Pre-computed volatility estimates (optional, for risk management)
 
         Returns:
             List[Order] for equity strategies, List[Signal] for options strategies
@@ -150,6 +156,7 @@ class BacktestPipeline:
                 data_provider=data_provider,
                 interval=interval,
                 lookback_bars=lookback_bars,
+                volatility_estimates=volatility_estimates,
             )
 
     def _execute_equity_pipeline(
@@ -157,9 +164,10 @@ class BacktestPipeline:
         timestamp: datetime,
         portfolio: PortfolioManager,
         prices: Dict[str, float],
-        data_provider: MarketDataProvider,
+        data_provider: Union["LiveMarketDataProvider", "HistoricalMarketDataProvider"],
         interval: str,
         lookback_bars: int,
+        volatility_estimates: Optional[VolatilityEstimates] = None,
     ) -> List[Order]:
         """
         Execute equity factor strategy pipeline.
@@ -185,10 +193,10 @@ class BacktestPipeline:
         # 2. Construct portfolio weights (cross-sectional ranking)
         weights = self.portfolio_constructor.construct_portfolio(strategy_result)
 
-        # 3. Apply risk constraints
+        # 3. Apply risk constraints (with optional volatility targeting)
         capital = portfolio.value(prices)
         constrained_weights = self.position_sizer.apply_constraints(
-            weights, prices, capital
+            weights, prices, capital, volatility_estimates
         )
 
         # 4. Generate orders (delta from current positions)
@@ -211,7 +219,7 @@ class BacktestPipeline:
         self,
         timestamp: datetime,
         portfolio: PortfolioManager,
-        data_provider: MarketDataProvider,
+        data_provider: Union["LiveMarketDataProvider", "HistoricalMarketDataProvider"],
         option_chain_provider: Optional[Any],
         option_prices: Dict[str, float],
         option_greeks: Dict[str, "Greeks"],

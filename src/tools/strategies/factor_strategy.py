@@ -19,7 +19,8 @@ from tools.core.models import StrategySignal, StrategyResult
 from tools.strategies.base import Strategy
 
 if TYPE_CHECKING:
-    from tools.market_data import MarketDataProvider
+    from typing import Union
+    from tools.market_data import LiveMarketDataProvider, HistoricalMarketDataProvider
 
 
 class FactorStrategy(Strategy):

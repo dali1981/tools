@@ -5,12 +5,12 @@ Defines the contract that all trading strategies must follow.
 """
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Union
 
 from tools.core.models import StrategyResult
 
 if TYPE_CHECKING:
-    from tools.market_data import MarketDataProvider
+    from tools.market_data import LiveMarketDataProvider, HistoricalMarketDataProvider
 
 
 class Strategy(ABC):
@@ -18,7 +18,7 @@ class Strategy(ABC):
     Abstract base class for trading strategies.
 
     A strategy's responsibility is to:
-    1. Receive market data from a MarketDataProvider
+    1. Receive market data from a MarketDataProvider (Live or Historical)
     2. Compute factor values for each symbol
     3. Return factor values as StrategyResult
 
@@ -27,6 +27,9 @@ class Strategy(ABC):
     - Apply risk constraints (that's the risk module)
     - Execute orders (that's the execution module)
 
+    UPDATED: Now accepts Union[LiveMarketDataProvider, HistoricalMarketDataProvider]
+    to support both live trading and backtesting.
+
     Example:
         >>> class MyStrategy(Strategy):
         ...     def __init__(self, symbols, my_params):
@@ -34,7 +37,7 @@ class Strategy(ABC):
         ...         self.my_params = my_params
         ...
         ...     def generate_signals(self, data_provider, **kwargs):
-        ...         # Fetch data
+        ...         # Fetch data (works with both Live and Historical providers)
         ...         df = data_provider.get_ohlcv_multi(self.symbols, ...)
         ...         # Compute factors
         ...         factors = self._compute_my_factor(df)
@@ -45,7 +48,7 @@ class Strategy(ABC):
     @abstractmethod
     def generate_signals(
         self,
-        data_provider: "MarketDataProvider",
+        data_provider: Union["LiveMarketDataProvider", "HistoricalMarketDataProvider"],
         **kwargs
     ) -> StrategyResult:
         """
@@ -54,7 +57,9 @@ class Strategy(ABC):
         This is the primary interface method. All strategies must implement this.
 
         Args:
-            data_provider: MarketDataProvider for fetching OHLCV data
+            data_provider: Either LiveMarketDataProvider or HistoricalMarketDataProvider
+                          Live: fetches recent bars via limit (for live trading)
+                          Historical: wrapper provides compatibility via BacktestDataProvider
             **kwargs: Strategy-specific parameters (e.g., lookback_bars, interval)
 
         Returns:
